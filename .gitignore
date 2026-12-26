@@ -1,0 +1,27 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+dist/
+build/
+*.egg-info/
+
+# Caches & tooling
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local databases & runtime artifacts
+*.db
+*.db-wal
+*.db-shm
+.dream-mem/
+
+# Environment & secrets
+.env
+.env.*
+
+# Private local research notes
+chat-history-*.md
