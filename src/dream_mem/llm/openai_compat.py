@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import Any
 
@@ -29,6 +30,19 @@ class OpenAICompatLLM:
             transport=transport,
         )
         self._supports_json_mode = True
+        self._pace_lock = threading.Lock()
+        self._last_request_mono = 0.0
+
+    def _pace(self) -> None:
+        interval = self.config.min_request_interval_seconds
+        if interval <= 0.0:
+            return
+        with self._pace_lock:
+            now = time.monotonic()
+            wait = interval - (now - self._last_request_mono)
+            if self._last_request_mono > 0.0 and wait > 0.0:
+                time.sleep(wait)
+            self._last_request_mono = time.monotonic()
 
     def __enter__(self) -> OpenAICompatLLM:
         return self
@@ -52,6 +66,10 @@ class OpenAICompatLLM:
             "temperature": self.config.temperature,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
         }
+        if self.config.extra_body:
+            for key, value in self.config.extra_body.items():
+                if key not in {"model", "messages"}:
+                    payload[key] = value
         if json_mode and self._supports_json_mode:
             payload["response_format"] = {"type": "json_object"}
 
@@ -60,6 +78,7 @@ class OpenAICompatLLM:
         json_fallback_used = False
         attempt = 0
         while attempt < attempts:
+            self._pace()
             try:
                 response = self._client.post(self._endpoint, json=payload)
             except httpx.HTTPError as exc:

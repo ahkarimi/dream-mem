@@ -13,6 +13,8 @@ class StorageConfig(BaseModel):
 
     db_path: Path = Path(".dream-mem/memory.db")
     cache_ttl_seconds: float = Field(default=60.0, ge=0.0)
+    cache_max_size: int = Field(default=2048, ge=0)
+    frozen_sessions_max_size: int = Field(default=512, ge=0)
 
 
 class LLMConfig(BaseModel):
@@ -24,6 +26,8 @@ class LLMConfig(BaseModel):
     temperature: float = Field(default=0.1, ge=0.0, le=2.0)
     timeout_seconds: float = Field(default=60.0, gt=0.0)
     max_retries: int = Field(default=2, ge=0, le=10)
+    extra_body: dict[str, Any] | None = None
+    min_request_interval_seconds: float = Field(default=0.0, ge=0.0)
 
 
 class EmbeddingConfig(BaseModel):
@@ -34,7 +38,13 @@ class EmbeddingConfig(BaseModel):
     model: str = "text-embedding-3-small"
     timeout_seconds: float = Field(default=30.0, gt=0.0)
     max_retries: int = Field(default=2, ge=0, le=10)
-    min_semantic_score: float = Field(default=0.25, ge=0.0, le=1.0)
+    min_semantic_score: float = Field(default=0.45, ge=0.0, le=1.0)
+    fts_rrf_weight: float = Field(default=1.0, gt=0.0)
+    semantic_rrf_weight: float = Field(default=0.55, ge=0.0)
+    episodic_chunk_events: int = Field(default=3, ge=1, le=20)
+    episodic_chunk_stride: int = Field(default=2, ge=1, le=20)
+    extra_body: dict[str, Any] | None = None
+    min_request_interval_seconds: float = Field(default=0.0, ge=0.0)
 
 
 class DreamingConfig(BaseModel):
@@ -54,6 +64,9 @@ class DreamingConfig(BaseModel):
     auto_dream_min_interval_seconds: float = Field(default=0.0, ge=0.0)
     shrink_guard_ratio: float = Field(default=0.5, gt=0.0, le=1.0)
     shrink_guard_min_chars: int = Field(default=200, ge=1)
+    dream_max_assistant_chars: int = Field(default=400, ge=100)
+    dream_chunk_chars: int = Field(default=7500, ge=1000)
+    dream_batch_max_chars: int = Field(default=9000, ge=1000)
 
 
 class SecurityConfig(BaseModel):
@@ -63,6 +76,7 @@ class SecurityConfig(BaseModel):
     enable_secret_redaction: bool = True
     read_max_content_chars: int = Field(default=4000, ge=100)
     menu_max_chars: int = Field(default=6000, ge=200)
+    strict_org_user_isolation: bool = False
 
 
 class DreamMemConfig(BaseModel):

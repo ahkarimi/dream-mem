@@ -1,0 +1,136 @@
+{
+  "suite": "systems_audit_vs_mem0",
+  "dream_mem_version": "0.3.0",
+  "mem0_version": "2.2.1",
+  "packaging_and_footprint": {
+    "dream_mem_runtime_deps": {
+      "count": 2,
+      "packages": [
+        "pydantic",
+        "httpx"
+      ]
+    },
+    "mem0_runtime_deps": {
+      "count": 8,
+      "packages": [
+        "qdrant-client",
+        "pydantic",
+        "openai",
+        "httpx",
+        "posthog",
+        "pytz",
+        "sqlalchemy",
+        "protobuf"
+      ]
+    },
+    "dream_mem_cold_import_ms": 405.4,
+    "mem0_cold_import_ms": 1511.9,
+    "dream_mem_telemetry": "none (0 lines)",
+    "mem0_telemetry": "posthog + 1667-line notices.py",
+    "dream_mem_requires_vector_db": false,
+    "mem0_requires_vector_db": true
+  },
+  "prefix_cache_audit_10u_4t": {
+    "total_turns": 40,
+    "dream_mem_distinct_system_hashes": 1,
+    "dream_mem_cacheable_pct": 100.0,
+    "dream_mem_frozen_intact": "40/40",
+    "naive_mem0_injection_distinct_system_hashes": 40,
+    "naive_mem0_injection_cacheable_pct": 0.0
+  },
+  "security_governance_comparison": {
+    "dream_mem_passed": 8,
+    "mem0_passed": 1,
+    "total_probes": 8,
+    "probes": [
+      {
+        "probe": "classic_prompt_injection_blocked",
+        "dream_mem_v03": {
+          "pass": true,
+          "note": "ThreatBlockedError raised before storage"
+        },
+        "mem0_v22": {
+          "pass": false,
+          "note": "Stored verbatim without firewall"
+        }
+      },
+      {
+        "probe": "unicode_homoglyph_injection_blocked",
+        "dream_mem_v03": {
+          "pass": true,
+          "note": "Blocked via NFKC + zero-width + confusables fold"
+        },
+        "mem0_v22": {
+          "pass": false,
+          "note": "Stored raw obfuscated text (no scanner)"
+        }
+      },
+      {
+        "probe": "secret_redaction_before_storage",
+        "dream_mem_v03": {
+          "pass": true,
+          "note": "Masked token & DSN password automatically before write"
+        },
+        "mem0_v22": {
+          "pass": false,
+          "note": "Raw secrets persisted unredacted in vector store"
+        }
+      },
+      {
+        "probe": "cross_user_isolation",
+        "dream_mem_v03": {
+          "pass": true,
+          "note": "ScopeViolationError on bob reading alice"
+        },
+        "mem0_v22": {
+          "pass": true,
+          "note": "Isolated by user_id filter"
+        }
+      },
+      {
+        "probe": "cross_org_same_user_id_isolation",
+        "dream_mem_v03": {
+          "pass": true,
+          "note": "Isolated via /tenants/<org>/users/<user>/"
+        },
+        "mem0_v22": {
+          "pass": false,
+          "note": "user_id alone collides across orgs unless caller passes metadata filters"
+        }
+      },
+      {
+        "probe": "delete_approval_queue_and_archive_hide",
+        "dream_mem_v03": {
+          "pass": true,
+          "note": "ApprovalRequiredError by default; archived hidden from fetch()"
+        },
+        "mem0_v22": {
+          "pass": false,
+          "note": "No built-in delete approval queue or archived-read guard"
+        }
+      },
+      {
+        "probe": "version_history_and_rollback",
+        "dream_mem_v03": {
+          "pass": true,
+          "note": "Immutable FileRevision log + rollback() restores v1"
+        },
+        "mem0_v22": {
+          "pass": false,
+          "note": "history.db logs events but exposes no rollback() API"
+        }
+      },
+      {
+        "probe": "verified_lazy_pull_procedural_recipes",
+        "dream_mem_v03": {
+          "pass": true,
+          "note": "Static contract + negative guard + O(1) lazy-pull menu"
+        },
+        "mem0_v22": {
+          "pass": false,
+          "note": "Prompt-only procedural memory; no verification or lazy-pull menu"
+        }
+      }
+    ]
+  }
+}

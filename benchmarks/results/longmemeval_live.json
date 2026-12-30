@@ -1,0 +1,216 @@
+{
+  "suite": "longmemeval",
+  "dataset": "longmemeval_oracle",
+  "dream_mem_version": "0.3.0",
+  "agent_model": "DeepSeek-V4.1-Flash",
+  "judge_model": "Qwen4-35B-A3B",
+  "embed_model": "microsoft/harrier-oss-v1-27b",
+  "timestamp_utc": "2026-12-29T15:03:07.917409+00:00",
+  "seed": 42,
+  "arms": [
+    {
+      "arm": "no_memory",
+      "total": 18,
+      "passed": 2,
+      "accuracy_pct": 11.1,
+      "mean_prompt_tokens": 89.9,
+      "mean_completion_tokens": 56.7,
+      "mean_total_tokens": 146.6,
+      "tokens_per_passed": 1319.5,
+      "mean_rounds": 1.0,
+      "distinct_system_hashes": 1,
+      "category_accuracy": {
+        "abstention": {
+          "total": 3,
+          "passed": 2,
+          "accuracy_pct": 66.7
+        },
+        "knowledge-update": {
+          "total": 3,
+          "passed": 0,
+          "accuracy_pct": 0.0
+        },
+        "multi-session": {
+          "total": 3,
+          "passed": 0,
+          "accuracy_pct": 0.0
+        },
+        "single-session-assistant": {
+          "total": 3,
+          "passed": 0,
+          "accuracy_pct": 0.0
+        },
+        "single-session-preference": {
+          "total": 2,
+          "passed": 0,
+          "accuracy_pct": 0.0
+        },
+        "single-session-user": {
+          "total": 2,
+          "passed": 0,
+          "accuracy_pct": 0.0
+        },
+        "temporal-reasoning": {
+          "total": 2,
+          "passed": 0,
+          "accuracy_pct": 0.0
+        }
+      },
+      "extra": {}
+    },
+    {
+      "arm": "full_context",
+      "total": 18,
+      "passed": 15,
+      "accuracy_pct": 83.3,
+      "mean_prompt_tokens": 6335.0,
+      "mean_completion_tokens": 94.1,
+      "mean_total_tokens": 6429.1,
+      "tokens_per_passed": 7714.9,
+      "mean_rounds": 1.0,
+      "distinct_system_hashes": 1,
+      "category_accuracy": {
+        "abstention": {
+          "total": 3,
+          "passed": 2,
+          "accuracy_pct": 66.7
+        },
+        "knowledge-update": {
+          "total": 3,
+          "passed": 3,
+          "accuracy_pct": 100.0
+        },
+        "multi-session": {
+          "total": 3,
+          "passed": 1,
+          "accuracy_pct": 33.3
+        },
+        "single-session-assistant": {
+          "total": 3,
+          "passed": 3,
+          "accuracy_pct": 100.0
+        },
+        "single-session-preference": {
+          "total": 2,
+          "passed": 2,
+          "accuracy_pct": 100.0
+        },
+        "single-session-user": {
+          "total": 2,
+          "passed": 2,
+          "accuracy_pct": 100.0
+        },
+        "temporal-reasoning": {
+          "total": 2,
+          "passed": 2,
+          "accuracy_pct": 100.0
+        }
+      },
+      "extra": {}
+    },
+    {
+      "arm": "vector_rag",
+      "total": 18,
+      "passed": 14,
+      "accuracy_pct": 77.8,
+      "mean_prompt_tokens": 6339.9,
+      "mean_completion_tokens": 101.5,
+      "mean_total_tokens": 6441.4,
+      "tokens_per_passed": 8281.9,
+      "mean_rounds": 1.0,
+      "distinct_system_hashes": 1,
+      "category_accuracy": {
+        "abstention": {
+          "total": 3,
+          "passed": 2,
+          "accuracy_pct": 66.7
+        },
+        "knowledge-update": {
+          "total": 3,
+          "passed": 2,
+          "accuracy_pct": 66.7
+        },
+        "multi-session": {
+          "total": 3,
+          "passed": 1,
+          "accuracy_pct": 33.3
+        },
+        "single-session-assistant": {
+          "total": 3,
+          "passed": 3,
+          "accuracy_pct": 100.0
+        },
+        "single-session-preference": {
+          "total": 2,
+          "passed": 2,
+          "accuracy_pct": 100.0
+        },
+        "single-session-user": {
+          "total": 2,
+          "passed": 2,
+          "accuracy_pct": 100.0
+        },
+        "temporal-reasoning": {
+          "total": 2,
+          "passed": 2,
+          "accuracy_pct": 100.0
+        }
+      },
+      "extra": {}
+    },
+    {
+      "arm": "dream_mem_fts",
+      "total": 18,
+      "passed": 14,
+      "accuracy_pct": 77.8,
+      "mean_prompt_tokens": 5394.3,
+      "mean_completion_tokens": 216.3,
+      "mean_total_tokens": 5610.6,
+      "tokens_per_passed": 7213.6,
+      "mean_rounds": 2.39,
+      "distinct_system_hashes": 1,
+      "category_accuracy": {
+        "abstention": {
+          "total": 3,
+          "passed": 2,
+          "accuracy_pct": 66.7
+        },
+        "knowledge-update": {
+          "total": 3,
+          "passed": 3,
+          "accuracy_pct": 100.0
+        },
+        "multi-session": {
+          "total": 3,
+          "passed": 1,
+          "accuracy_pct": 33.3
+        },
+        "single-session-assistant": {
+          "total": 3,
+          "passed": 3,
+          "accuracy_pct": 100.0
+        },
+        "single-session-preference": {
+          "total": 2,
+          "passed": 1,
+          "accuracy_pct": 50.0
+        },
+        "single-session-user": {
+          "total": 2,
+          "passed": 2,
+          "accuracy_pct": 100.0
+        },
+        "temporal-reasoning": {
+          "total": 2,
+          "passed": 2,
+          "accuracy_pct": 100.0
+        }
+      },
+      "extra": {}
+    }
+  ],
+  "sections": {},
+  "notes": [
+    "qa_count=18"
+  ]
+}

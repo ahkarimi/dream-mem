@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dream-mem"
-version = "0.2.0"
+version = "0.3.0"
 description = "SQL-first, prefix-cache-safe agent memory with offline dreaming and lazy-pull procedural recipes"
 readme = "README.md"
 license = { text = "MIT" }
@@ -26,6 +26,12 @@ dependencies = [
     "pydantic>=2.7,<3",
     "httpx>=0.27,<1",
 ]
+
+[project.urls]
+Homepage = "https://github.com/ahkarimi/dream-mem"
+Repository = "https://github.com/ahkarimi/dream-mem"
+Issues = "https://github.com/ahkarimi/dream-mem/issues"
+Documentation = "https://github.com/ahkarimi/dream-mem#readme"
 
 [dependency-groups]
 dev = [
@@ -54,5 +60,6 @@ no_implicit_optional = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

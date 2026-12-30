@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import math
 import os
 import threading
+from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -69,6 +71,66 @@ from dream_mem.vfs import VirtualFS, classify_path, normalize_path
 logger = logging.getLogger(__name__)
 _VALID_FILE_KINDS: frozenset[str] = frozenset({"index", "note", "profile", "rule", "skill"})
 _RRF_K = 60.0
+_EMBED_BATCH_SIZE = 32
+
+
+def _episodic_chunks(
+    episode: Episode,
+    chunk_events: int,
+    stride: int,
+    max_chars: int,
+) -> list[tuple[str, str]]:
+    """Split surface episode events into sliding overlapping timestamped text chunks."""
+    surf = [ev for ev in episode.events if ev.surface and ev.content.strip()]
+    if not surf:
+        return []
+    win = max(1, chunk_events)
+    step = max(1, stride)
+    slices: list[list[EpisodeEvent]]
+    if len(surf) <= win:
+        slices = [surf]
+    else:
+        slices = []
+        idx = 0
+        while idx < len(surf):
+            sl = surf[idx : idx + win]
+            if sl:
+                slices.append(sl)
+            if idx + win >= len(surf):
+                break
+            idx += step
+    sid = episode.scope.session_id or episode.id[:8]
+    date_hdr = episode.created_at.strftime("%Y-%m-%d %H:%M UTC")
+    out: list[tuple[str, str]] = []
+    for sl in slices:
+        seq_start = sl[0].seq
+        seq_end = sl[-1].seq
+        lines = [f"[{sid} | {date_hdr}]"]
+        for ev in sl:
+            lines.append(f"[{ev.role}] {ev.content.strip()}")
+        text = "\n".join(lines)
+        if len(text) > max_chars:
+            text = text[: max(0, max_chars - 16)].rstrip() + "... [truncated]"
+        out.append((f"{episode.id}#seq={seq_start}-{seq_end}", text))
+    return out
+
+
+def _parse_chunk_target(target: str) -> tuple[str, int | None, int | None]:
+    """Parse ``episode_id#seq=start-end`` or legacy ``episode_id`` targets."""
+    if "#seq=" not in target:
+        return target, None, None
+    ep_id, span = target.split("#seq=", 1)
+    if "-" in span:
+        s_raw, e_raw = span.split("-", 1)
+        try:
+            return ep_id, int(s_raw), int(e_raw)
+        except ValueError:
+            return ep_id, None, None
+    try:
+        seq = int(span)
+        return ep_id, seq, seq
+    except ValueError:
+        return ep_id, None, None
 
 
 def _episode_visible_to_scope(episode: Episode, scope: Scope) -> bool:
@@ -175,10 +237,12 @@ class DreamMem:
         self.scanner = ThreatScanner()
         self.redactor = SecretRedactor()
         self._index_cache: TTLCache[str, str] = TTLCache(
-            ttl_seconds=self.config.storage.cache_ttl_seconds
+            ttl_seconds=self.config.storage.cache_ttl_seconds,
+            max_size=self.config.storage.cache_max_size,
         )
         self._recipe_cache: TTLCache[str, list[Recipe]] = TTLCache(
-            ttl_seconds=self.config.storage.cache_ttl_seconds
+            ttl_seconds=self.config.storage.cache_ttl_seconds,
+            max_size=self.config.storage.cache_max_size,
         )
         self.vfs = VirtualFS(
             self.backend,
@@ -204,10 +268,11 @@ class DreamMem:
             llm=self.llm,
             scanner=self.scanner,
             redactor=self.redactor,
+            on_file_written=self._index_derived_file,
         )
         self._dispatcher = ToolDispatcher(self)
         self._frozen_lock = threading.RLock()
-        self._frozen_contexts: dict[str, str] = {}
+        self._frozen_contexts: OrderedDict[str, str] = OrderedDict()
         self._auto_dreamer: AutoDreamer | None = None
         if self.config.dreaming.auto_dream_every_n_episodes > 0:
             self._auto_dreamer = AutoDreamer(
@@ -315,6 +380,7 @@ class DreamMem:
             with self._frozen_lock:
                 cached = self._frozen_contexts.get(freeze_key)
                 if cached is not None:
+                    self._frozen_contexts.move_to_end(freeze_key)
                     return cached
 
         sections: list[str] = []
@@ -328,8 +394,14 @@ class DreamMem:
                 sections.append(menu_text)
         fenced = build_memory_context_block("\n\n".join(sections))
         if freeze_key is not None:
+            max_frozen = self.config.storage.frozen_sessions_max_size
             with self._frozen_lock:
-                self._frozen_contexts[freeze_key] = fenced
+                if max_frozen > 0:
+                    if freeze_key in self._frozen_contexts:
+                        self._frozen_contexts.move_to_end(freeze_key)
+                    self._frozen_contexts[freeze_key] = fenced
+                    while len(self._frozen_contexts) > max_frozen:
+                        self._frozen_contexts.popitem(last=False)
         return fenced
 
     def unfreeze_session(self, session_id: str) -> None:
@@ -382,6 +454,53 @@ class DreamMem:
         except LLMClientError as exc:
             logger.warning("Optional embedding index skipped for %s/%s: %s", layer, target, exc)
 
+    def _index_derived_file(self, file: DerivedFile) -> None:
+        if self.embedder is None or file.kind == "index" or file.status != "active":
+            return
+        embed_text = f"{file.title}\n{file.summary}\n{file.content}".strip()
+        self._index_embedding(
+            "derived",
+            file.path,
+            f"{file.scope_tier}:{file.owner_id}",
+            embed_text,
+        )
+
+    def _index_episode_chunks(self, episode: Episode) -> None:
+        if self.embedder is None:
+            return
+        emb_cfg = self.config.embedder
+        chunk_events = emb_cfg.episodic_chunk_events if emb_cfg is not None else 3
+        stride = emb_cfg.episodic_chunk_stride if emb_cfg is not None else 2
+        chunks = _episodic_chunks(
+            episode,
+            chunk_events=chunk_events,
+            stride=stride,
+            max_chars=self.config.security.read_max_content_chars,
+        )
+        if not chunks:
+            return
+        owner_scope = (
+            f"org={episode.scope.org_id or ''}|user={episode.scope.user_id or ''}"
+        )
+        for start in range(0, len(chunks), _EMBED_BATCH_SIZE):
+            batch = chunks[start : start + _EMBED_BATCH_SIZE]
+            texts = [text for _target, text in batch]
+            try:
+                vectors = self.embedder.embed(texts)
+            except LLMClientError as exc:
+                logger.warning(
+                    "Optional episodic chunk embedding skipped for %s: %s",
+                    episode.id,
+                    exc,
+                )
+                return
+            for (target, text), vec in zip(batch, vectors, strict=False):
+                if vec:
+                    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+                    self.backend.upsert_embedding(
+                        "episodic", target, owner_scope, digest, vec
+                    )
+
     def log_episode(self, episode: Episode) -> Episode:
         """Persist an episode after stripping spoofed identity keys and redacting secrets."""
         clean_meta, _stripped = Scope.strip_identity_keys(episode.metadata)
@@ -403,11 +522,7 @@ class DreamMem:
         )
         saved = self.backend.append_episode(sanitized)
         if self.embedder is not None:
-            text = _episode_surface_text(saved, self.config.security.read_max_content_chars)
-            owner_scope = (
-                f"org={saved.scope.org_id or ''}|user={saved.scope.user_id or ''}"
-            )
-            self._index_embedding("episodic", saved.id, owner_scope, text)
+            self._index_episode_chunks(saved)
         if self._auto_dreamer is not None:
             self._auto_dreamer.notify_episode()
         return saved
@@ -521,9 +636,15 @@ class DreamMem:
 
     # --- Derived virtual filesystem & search ---
 
-    def fetch(self, path: str, scope: Scope) -> DerivedFile:
-        """Read a derived memory file within *scope*."""
-        return self.vfs.read(path, scope)
+    def fetch(
+        self,
+        path: str,
+        scope: Scope,
+        *,
+        include_archived: bool = False,
+    ) -> DerivedFile:
+        """Read a derived memory file within *scope* (archived hidden by default)."""
+        return self.vfs.read(path, scope, include_archived=include_archived)
 
     def add(
         self,
@@ -656,7 +777,10 @@ class DreamMem:
         status: FileStatus | None = "active",
     ) -> list[DerivedFile]:
         """List derived files visible to *scope*."""
-        return self.backend.list_files(prefixes=scope.readable_prefixes(), status=status)
+        prefixes = scope.readable_prefixes(
+            strict_org_user_isolation=self.config.security.strict_org_user_isolation
+        )
+        return self.backend.list_files(prefixes=prefixes, status=status)
 
     def tree(self, scope: Scope) -> str:
         """Render the current memory.md virtual-filesystem index for *scope*."""
@@ -702,13 +826,14 @@ class DreamMem:
             return []
         q_vec = q_vecs[0]
         min_score = (
-            self.config.embedder.min_semantic_score if self.config.embedder is not None else 0.25
+            self.config.embedder.min_semantic_score if self.config.embedder is not None else 0.45
         )
         max_chars = self.config.security.read_max_content_chars
+        strict_iso = self.config.security.strict_org_user_isolation
         candidates: list[SearchHit] = []
 
         if layer in {"all", "derived"}:
-            prefixes = scope.readable_prefixes()
+            prefixes = scope.readable_prefixes(strict_org_user_isolation=strict_iso)
             for target, _owner_scope, vec in self.backend.list_embeddings("derived"):
                 if not any(target.startswith(p) for p in prefixes):
                     continue
@@ -736,29 +861,57 @@ class DreamMem:
                             "kind": file.kind,
                             "scope_tier": file.scope_tier,
                             "updated_at": file.updated_at.isoformat(),
+                            "match_mode": "semantic",
+                            "cosine": round(sim, 4),
                             "semantic": True,
                         },
                     )
                 )
 
         if layer in {"all", "episodic"}:
+            ep_cache: dict[str, Episode | None] = {}
+            seen_ep_targets: set[tuple[str, int | None]] = set()
             for target, _owner_scope, vec in self.backend.list_embeddings("episodic"):
                 sim = cosine_similarity(q_vec, vec)
                 if sim < min_score:
                     continue
-                ep = self.backend.get_episode(target)
+                ep_id, seq_start, seq_end = _parse_chunk_target(target)
+                if ep_id not in ep_cache:
+                    ep_cache[ep_id] = self.backend.get_episode(ep_id)
+                ep = ep_cache[ep_id]
                 if ep is None or not _episode_visible_to_scope(ep, scope):
                     continue
                 if after_dt is not None and ep.created_at < after_dt:
                     continue
                 if before_dt is not None and ep.created_at >= before_dt:
                     continue
+                dedup_key = (ep.id, seq_start)
+                if dedup_key in seen_ep_targets:
+                    continue
+                seen_ep_targets.add(dedup_key)
+                if seq_start is not None and seq_end is not None:
+                    win_events = [
+                        ev
+                        for ev in ep.events
+                        if seq_start <= ev.seq <= seq_end and ev.surface and ev.content.strip()
+                    ]
+                    sid = ep.scope.session_id or ep.id[:8]
+                    date_hdr = ep.created_at.strftime("%Y-%m-%d %H:%M UTC")
+                    lines = [f"[{sid} | {date_hdr}]"]
+                    lines.extend(f"[{ev.role}] {ev.content.strip()}" for ev in win_events)
+                    snippet = "\n".join(lines)
+                    if len(snippet) > max_chars:
+                        snippet = snippet[: max(0, max_chars - 16)].rstrip() + "... [truncated]"
+                    window_seqs = [ev.seq for ev in win_events]
+                else:
+                    snippet = _episode_surface_text(ep, max_chars)
+                    window_seqs = [ev.seq for ev in ep.events if ev.surface]
                 candidates.append(
                     SearchHit(
                         layer="episodic",
-                        target=ep.id,
+                        target=target,
                         title="episode",
-                        snippet=_episode_surface_text(ep, max_chars),
+                        snippet=snippet,
                         score=sim,
                         metadata={
                             "episode_id": ep.id,
@@ -766,6 +919,10 @@ class DreamMem:
                             "source": ep.source,
                             "trust_level": ep.trust_level,
                             "created_at": ep.created_at.isoformat(),
+                            "matched_seq": seq_start,
+                            "window_seqs": window_seqs,
+                            "match_mode": "semantic",
+                            "cosine": round(sim, 4),
                             "semantic": True,
                         },
                     )
@@ -778,8 +935,37 @@ class DreamMem:
     def _hit_fusion_key(hit: SearchHit) -> str:
         if hit.layer == "episodic":
             ep_id = str(hit.metadata.get("episode_id") or hit.target.split("#", 1)[0])
-            return f"episodic:{ep_id}"
+            seq = hit.metadata.get("matched_seq")
+            return f"episodic:{ep_id}:{seq}" if seq is not None else f"episodic:{ep_id}"
         return f"{hit.layer}:{hit.target}"
+
+    @staticmethod
+    def _normalize_layer_hits(hits: list[SearchHit]) -> list[SearchHit]:
+        normalized: list[SearchHit] = []
+        for idx, hit in enumerate(hits):
+            boost = 1.25 if hit.metadata.get("match_mode") == "and" else 1.0
+            norm_score = (1.0 / (1.0 + idx)) * boost
+            normalized.append(hit.model_copy(update={"score": norm_score}))
+        return normalized
+
+    @staticmethod
+    def _merge_with_derived_quota(
+        derived_hits: list[SearchHit],
+        other_hits: list[SearchHit],
+        limit: int,
+    ) -> list[SearchHit]:
+        if not derived_hits:
+            return other_hits[:limit]
+        if not other_hits:
+            return derived_hits[:limit]
+        derived_quota = min(len(derived_hits), math.ceil(limit / 2))
+        other_quota = min(len(other_hits), max(1, limit - derived_quota))
+        merged = derived_hits[:derived_quota] + other_hits[:other_quota]
+        leftovers = derived_hits[derived_quota:] + other_hits[other_quota:]
+        leftovers.sort(key=lambda h: h.score, reverse=True)
+        merged.extend(leftovers[: max(0, limit - len(merged))])
+        merged.sort(key=lambda h: h.score, reverse=True)
+        return merged[:limit]
 
     def search(
         self,
@@ -792,46 +978,58 @@ class DreamMem:
         before: str | datetime | None = None,
         context_window: int = 1,
     ) -> list[SearchHit]:
-        """Zero-LLM FTS5 search (with optional opt-in hybrid RRF for derived/episodic)."""
+        """Zero-LLM FTS5 search with layer normalization and opt-in weighted hybrid RRF."""
         after_dt = parse_time_bound(after)
         before_dt = parse_time_bound(before)
-        lexical: list[SearchHit] = []
+        strict_iso = self.config.security.strict_org_user_isolation
+        derived_hits: list[SearchHit] = []
+        recipe_hits: list[SearchHit] = []
+        episodic_hits: list[SearchHit] = []
         if layer in {"all", "derived"}:
-            lexical.extend(
-                self.backend.search_files_fts(
-                    query,
-                    prefixes=scope.readable_prefixes(),
-                    limit=limit,
-                    max_snippet_chars=self.config.security.read_max_content_chars,
-                    after=after_dt,
-                    before=before_dt,
-                )
+            derived_hits = self.backend.search_files_fts(
+                query,
+                prefixes=scope.readable_prefixes(strict_org_user_isolation=strict_iso),
+                limit=limit,
+                max_snippet_chars=self.config.security.read_max_content_chars,
+                after=after_dt,
+                before=before_dt,
             )
         if layer in {"all", "recipe"}:
             tiers = ("global", "org") if scope.org_id else ("global",)
             owners = ("global", scope.org_id) if scope.org_id else ("global",)
-            lexical.extend(
-                self.backend.search_recipes_fts(
-                    query,
-                    scope_tiers=tiers,
-                    owner_ids=owners,
-                    status="active",
-                    limit=limit,
-                )
+            recipe_hits = self.backend.search_recipes_fts(
+                query,
+                scope_tiers=tiers,
+                owner_ids=owners,
+                status="active",
+                limit=limit,
             )
         if layer in {"all", "episodic"}:
-            lexical.extend(
-                self.backend.search_episodes_fts(
-                    query,
-                    scope=scope,
-                    limit=limit,
-                    max_snippet_chars=self.config.security.read_max_content_chars,
-                    after=after_dt,
-                    before=before_dt,
-                    context_window=context_window,
-                )
+            episodic_hits = self.backend.search_episodes_fts(
+                query,
+                scope=scope,
+                limit=limit,
+                max_snippet_chars=self.config.security.read_max_content_chars,
+                after=after_dt,
+                before=before_dt,
+                context_window=context_window,
             )
-        lexical.sort(key=lambda h: h.score, reverse=True)
+
+        if layer == "all":
+            norm_derived = self._normalize_layer_hits(derived_hits)
+            norm_other = sorted(
+                self._normalize_layer_hits(episodic_hits)
+                + self._normalize_layer_hits(recipe_hits),
+                key=lambda h: h.score,
+                reverse=True,
+            )
+            lexical = self._merge_with_derived_quota(norm_derived, norm_other, max(limit * 2, 10))
+        else:
+            lexical = sorted(
+                derived_hits + recipe_hits + episodic_hits,
+                key=lambda h: h.score,
+                reverse=True,
+            )
 
         if self.embedder is None or layer == "recipe":
             return lexical[:limit]
@@ -847,16 +1045,20 @@ class DreamMem:
         if not semantic:
             return lexical[:limit]
 
+        emb_cfg = self.config.embedder
+        w_fts = emb_cfg.fts_rrf_weight if emb_cfg is not None else 1.0
+        w_sem = emb_cfg.semantic_rrf_weight if emb_cfg is not None else 0.55
+
         fused_scores: dict[str, float] = {}
         fused_hits: dict[str, SearchHit] = {}
         for rank, hit in enumerate(lexical, start=1):
             key = self._hit_fusion_key(hit)
-            fused_scores[key] = fused_scores.get(key, 0.0) + (1.0 / (_RRF_K + rank))
+            fused_scores[key] = fused_scores.get(key, 0.0) + (w_fts / (_RRF_K + rank))
             if key not in fused_hits:
                 fused_hits[key] = hit
         for rank, hit in enumerate(semantic, start=1):
             key = self._hit_fusion_key(hit)
-            fused_scores[key] = fused_scores.get(key, 0.0) + (1.0 / (_RRF_K + rank))
+            fused_scores[key] = fused_scores.get(key, 0.0) + (w_sem / (_RRF_K + rank))
             if key not in fused_hits:
                 fused_hits[key] = hit
         ordered = sorted(fused_scores.items(), key=lambda item: item[1], reverse=True)[:limit]
@@ -991,7 +1193,7 @@ class DreamMem:
                 user_id=owner_id if tier == "user" else None,
                 agent_id=owner_id if tier == "agent" else None,
             )
-            self.vfs.write(
+            saved = self.vfs.write(
                 norm,
                 str(mutation.payload.get("content") or ""),
                 admin_scope,
@@ -1002,6 +1204,7 @@ class DreamMem:
                 reason=f"approved:{mutation_id}",
                 elevated=True,
             )
+            self._index_derived_file(saved)
         elif mutation.action == "update_global":
             raw_path = str(mutation.payload.get("path") or mutation.target)
             norm = normalize_path(raw_path)
@@ -1011,7 +1214,7 @@ class DreamMem:
             raw_kind = str(mutation.payload.get("kind") or "note")
             kind = cast(FileKind, raw_kind if raw_kind in _VALID_FILE_KINDS else "note")
             admin_scope = Scope(org_id=owner_id if tier == "org" else None)
-            self.vfs.write(
+            saved = self.vfs.write(
                 norm,
                 str(mutation.payload.get("content") or ""),
                 admin_scope,
@@ -1022,6 +1225,7 @@ class DreamMem:
                 reason=f"approved:{mutation_id}",
                 elevated=True,
             )
+            self._index_derived_file(saved)
         return self.backend.resolve_pending_mutation(mutation_id, "approved", utc_now())
 
     def reject(self, mutation_id: str) -> PendingMutation:
@@ -1195,8 +1399,16 @@ class AsyncDreamMem:
             metadata=metadata,
         )
 
-    async def fetch(self, path: str, scope: Scope) -> DerivedFile:
-        return await asyncio.to_thread(self._sync.fetch, path, scope)
+    async def fetch(
+        self,
+        path: str,
+        scope: Scope,
+        *,
+        include_archived: bool = False,
+    ) -> DerivedFile:
+        return await asyncio.to_thread(
+            self._sync.fetch, path, scope, include_archived=include_archived
+        )
 
     async def add(
         self,

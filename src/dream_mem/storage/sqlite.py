@@ -7,6 +7,8 @@ import json
 import re
 import sqlite3
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -150,7 +152,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS episodes_fts USING fts5(
     tool_name,
     content='episode_events',
     content_rowid='id',
-    tokenize='unicode61'
+    tokenize='porter unicode61'
 );
 
 CREATE TRIGGER IF NOT EXISTS episodes_fts_ai AFTER INSERT ON episode_events BEGIN
@@ -197,7 +199,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS derived_fts USING fts5(
     content,
     content='derived_files',
     content_rowid='id',
-    tokenize='unicode61'
+    tokenize='porter unicode61'
 );
 
 CREATE TRIGGER IF NOT EXISTS derived_fts_ai AFTER INSERT ON derived_files BEGIN
@@ -259,7 +261,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS recipes_fts USING fts5(
     prose_body,
     content='recipes',
     content_rowid='id',
-    tokenize='unicode61'
+    tokenize='porter unicode61'
 );
 
 CREATE TRIGGER IF NOT EXISTS recipes_fts_ai AFTER INSERT ON recipes BEGIN
@@ -364,8 +366,8 @@ def _content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _build_fts_queries(query: str) -> tuple[str, str]:
-    """Return ``(and_query, or_query)`` with stopword filtering and safe FTS5 quoting."""
+def _extract_query_terms(query: str) -> list[str]:
+    """Extract deduplicated non-stopword query terms (bounded to _MAX_FTS_TOKENS)."""
     raw_tokens: list[str] = []
     seen: set[str] = set()
     for match in _WORD_RE.finditer(query):
@@ -375,9 +377,31 @@ def _build_fts_queries(query: str) -> tuple[str, str]:
             seen.add(lowered)
             raw_tokens.append(tok)
     if not raw_tokens:
-        return "", ""
+        return []
     filtered = [tok for tok in raw_tokens if tok.lower() not in _STOPWORDS]
-    chosen = (filtered if filtered else raw_tokens)[:_MAX_FTS_TOKENS]
+    return (filtered if filtered else raw_tokens)[:_MAX_FTS_TOKENS]
+
+
+def _term_coverage(text: str, terms: list[str]) -> tuple[list[str], list[str]]:
+    """Classify query terms as matched or missing against *text* (light stem match)."""
+    low = text.lower()
+    matched: list[str] = []
+    missing: list[str] = []
+    for term in terms:
+        tl = term.lower()
+        stem = tl[:4] if len(tl) >= 5 else tl
+        if tl in low or (len(stem) >= 4 and stem in low):
+            matched.append(term)
+        else:
+            missing.append(term)
+    return matched, missing
+
+
+def _build_fts_queries(query: str) -> tuple[str, str]:
+    """Return ``(and_query, or_query)`` with stopword filtering and safe FTS5 quoting."""
+    chosen = _extract_query_terms(query)
+    if not chosen:
+        return "", ""
     quoted = [f'"{tok}"' for tok in chosen]
     and_query = " AND ".join(quoted) if len(quoted) > 1 else ""
     or_query = " OR ".join(quoted)
@@ -395,6 +419,97 @@ def _truncate(text: str, max_chars: int) -> str:
     return text[: max(0, max_chars - 16)].rstrip() + "... [truncated]"
 
 
+_PORTER_MIGRATION_SQL = {
+    "episodes_fts": """
+        DROP TRIGGER IF EXISTS episodes_fts_ai;
+        DROP TRIGGER IF EXISTS episodes_fts_ad;
+        DROP TRIGGER IF EXISTS episodes_fts_au;
+        DROP TABLE IF EXISTS episodes_fts;
+        CREATE VIRTUAL TABLE episodes_fts USING fts5(
+            content,
+            tool_name,
+            content='episode_events',
+            content_rowid='id',
+            tokenize='porter unicode61'
+        );
+        CREATE TRIGGER episodes_fts_ai AFTER INSERT ON episode_events BEGIN
+            INSERT INTO episodes_fts(rowid, content, tool_name)
+            VALUES (new.id, new.content, coalesce(new.tool_name, ''));
+        END;
+        CREATE TRIGGER episodes_fts_ad AFTER DELETE ON episode_events BEGIN
+            INSERT INTO episodes_fts(episodes_fts, rowid, content, tool_name)
+            VALUES ('delete', old.id, old.content, coalesce(old.tool_name, ''));
+        END;
+        CREATE TRIGGER episodes_fts_au AFTER UPDATE ON episode_events BEGIN
+            INSERT INTO episodes_fts(episodes_fts, rowid, content, tool_name)
+            VALUES ('delete', old.id, old.content, coalesce(old.tool_name, ''));
+            INSERT INTO episodes_fts(rowid, content, tool_name)
+            VALUES (new.id, new.content, coalesce(new.tool_name, ''));
+        END;
+        INSERT INTO episodes_fts(episodes_fts) VALUES('rebuild');
+    """,
+    "derived_fts": """
+        DROP TRIGGER IF EXISTS derived_fts_ai;
+        DROP TRIGGER IF EXISTS derived_fts_ad;
+        DROP TRIGGER IF EXISTS derived_fts_au;
+        DROP TABLE IF EXISTS derived_fts;
+        CREATE VIRTUAL TABLE derived_fts USING fts5(
+            path,
+            title,
+            summary,
+            content,
+            content='derived_files',
+            content_rowid='id',
+            tokenize='porter unicode61'
+        );
+        CREATE TRIGGER derived_fts_ai AFTER INSERT ON derived_files BEGIN
+            INSERT INTO derived_fts(rowid, path, title, summary, content)
+            VALUES (new.id, new.path, new.title, new.summary, new.content);
+        END;
+        CREATE TRIGGER derived_fts_ad AFTER DELETE ON derived_files BEGIN
+            INSERT INTO derived_fts(derived_fts, rowid, path, title, summary, content)
+            VALUES ('delete', old.id, old.path, old.title, old.summary, old.content);
+        END;
+        CREATE TRIGGER derived_fts_au AFTER UPDATE ON derived_files BEGIN
+            INSERT INTO derived_fts(derived_fts, rowid, path, title, summary, content)
+            VALUES ('delete', old.id, old.path, old.title, old.summary, old.content);
+            INSERT INTO derived_fts(rowid, path, title, summary, content)
+            VALUES (new.id, new.path, new.title, new.summary, new.content);
+        END;
+        INSERT INTO derived_fts(derived_fts) VALUES('rebuild');
+    """,
+    "recipes_fts": """
+        DROP TRIGGER IF EXISTS recipes_fts_ai;
+        DROP TRIGGER IF EXISTS recipes_fts_ad;
+        DROP TRIGGER IF EXISTS recipes_fts_au;
+        DROP TABLE IF EXISTS recipes_fts;
+        CREATE VIRTUAL TABLE recipes_fts USING fts5(
+            slug,
+            scope_line,
+            prose_body,
+            content='recipes',
+            content_rowid='id',
+            tokenize='porter unicode61'
+        );
+        CREATE TRIGGER recipes_fts_ai AFTER INSERT ON recipes BEGIN
+            INSERT INTO recipes_fts(rowid, slug, scope_line, prose_body)
+            VALUES (new.id, new.slug, new.scope_line, new.prose_body);
+        END;
+        CREATE TRIGGER recipes_fts_ad AFTER DELETE ON recipes BEGIN
+            INSERT INTO recipes_fts(recipes_fts, rowid, slug, scope_line, prose_body)
+            VALUES ('delete', old.id, old.slug, old.scope_line, old.prose_body);
+        END;
+        CREATE TRIGGER recipes_fts_au AFTER UPDATE ON recipes BEGIN
+            INSERT INTO recipes_fts(recipes_fts, rowid, slug, scope_line, prose_body)
+            VALUES ('delete', old.id, old.slug, old.scope_line, old.prose_body);
+            INSERT INTO recipes_fts(rowid, slug, scope_line, prose_body)
+            VALUES (new.id, new.slug, new.scope_line, new.prose_body);
+        END;
+        INSERT INTO recipes_fts(recipes_fts) VALUES('rebuild');
+    """,
+}
+
+
 class SQLiteBackend:
     """Single-file SQLite + FTS5 persistence backend using Python's stdlib sqlite3."""
 
@@ -404,6 +519,9 @@ class SQLiteBackend:
         if not self._is_memory:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._read_local = threading.local()
+        self._read_conns: list[sqlite3.Connection] = []
+        self._read_conns_lock = threading.Lock()
         self._closed = False
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
@@ -413,7 +531,48 @@ class SQLiteBackend:
             self._conn.execute("PRAGMA foreign_keys=ON;")
             self._conn.execute("PRAGMA busy_timeout=5000;")
             self._conn.executescript(_SCHEMA_SQL)
+            self._migrate_fts_to_porter()
             self._conn.commit()
+
+    def _migrate_fts_to_porter(self) -> None:
+        """Upgrade pre-v0.3 unicode61 FTS5 virtual tables to porter unicode61 in place."""
+        for table_name, rebuild_sql in _PORTER_MIGRATION_SQL.items():
+            row = self._conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+                (table_name,),
+            ).fetchone()
+            if row is None or not row["sql"]:
+                continue
+            if "porter" not in str(row["sql"]).lower():
+                self._conn.executescript(rebuild_sql)
+
+    def _read_conn(self) -> sqlite3.Connection:
+        conn: sqlite3.Connection | None = getattr(self._read_local, "conn", None)
+        if conn is None:
+            conn = sqlite3.connect(
+                f"file:{self.db_path.as_posix()}?mode=ro",
+                uri=True,
+                check_same_thread=False,
+            )
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout=5000;")
+            self._read_local.conn = conn
+            with self._read_conns_lock:
+                if self._closed:
+                    conn.close()
+                    raise StorageError("SQLiteBackend connection is already closed")
+                self._read_conns.append(conn)
+        return conn
+
+    @contextmanager
+    def _reader(self) -> Iterator[sqlite3.Connection]:
+        if self._is_memory:
+            with self._lock:
+                self._ensure_open()
+                yield self._conn
+            return
+        self._ensure_open()
+        yield self._read_conn()
 
     def __enter__(self) -> SQLiteBackend:
         return self
@@ -422,11 +581,17 @@ class SQLiteBackend:
         self.close()
 
     def close(self) -> None:
-        """Close the SQLite connection cleanly (idempotent)."""
+        """Close the writer and all thread-local read-only SQLite connections (idempotent)."""
         with self._lock:
-            if not self._closed:
-                self._conn.close()
-                self._closed = True
+            if self._closed:
+                return
+            self._closed = True
+            with self._read_conns_lock:
+                conns = list(self._read_conns)
+                self._read_conns.clear()
+            for rconn in conns:
+                rconn.close()
+            self._conn.close()
 
     def _ensure_open(self) -> None:
         if self._closed:
@@ -511,8 +676,8 @@ class SQLiteBackend:
             dreamed_at=_from_iso(row["dreamed_at"]),
         )
 
-    def _load_events(self, episode_id: str) -> list[EpisodeEvent]:
-        rows = self._conn.execute(
+    def _load_events(self, conn: sqlite3.Connection, episode_id: str) -> list[EpisodeEvent]:
+        rows = conn.execute(
             "SELECT * FROM episode_events WHERE episode_id = ? ORDER BY seq ASC",
             (episode_id,),
         ).fetchall()
@@ -532,14 +697,13 @@ class SQLiteBackend:
         ]
 
     def get_episode(self, episode_id: str) -> Episode | None:
-        with self._lock:
-            self._ensure_open()
-            row = self._conn.execute(
+        with self._reader() as conn:
+            row = conn.execute(
                 "SELECT * FROM episodes WHERE id = ?", (episode_id,)
             ).fetchone()
             if row is None:
                 return None
-            return self._row_to_episode(row, self._load_events(episode_id))
+            return self._row_to_episode(row, self._load_events(conn, episode_id))
 
     def list_episodes(
         self,
@@ -576,10 +740,9 @@ class SQLiteBackend:
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = f"SELECT * FROM episodes {where} ORDER BY created_at ASC LIMIT ?"
         params.append(limit)
-        with self._lock:
-            self._ensure_open()
-            rows = self._conn.execute(sql, params).fetchall()
-            return [self._row_to_episode(row, self._load_events(row["id"])) for row in rows]
+        with self._reader() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [self._row_to_episode(row, self._load_events(conn, row["id"])) for row in rows]
 
     def mark_episodes_dreamed(self, episode_ids: list[str], dreamed_at: datetime) -> int:
         if not episode_ids:
@@ -610,13 +773,14 @@ class SQLiteBackend:
 
     def _hydrate_episode_window(
         self,
+        conn: sqlite3.Connection,
         episode_id: str,
         matched_seq: int,
         context_window: int,
         max_snippet_chars: int,
     ) -> tuple[str, list[int]]:
         if context_window <= 0:
-            row = self._conn.execute(
+            row = conn.execute(
                 "SELECT role, content, tool_name FROM episode_events "
                 "WHERE episode_id = ? AND seq = ?",
                 (episode_id, matched_seq),
@@ -627,7 +791,7 @@ class SQLiteBackend:
             return _truncate(raw, max_snippet_chars), [matched_seq]
         lo = matched_seq - context_window
         hi = matched_seq + context_window
-        rows = self._conn.execute(
+        rows = conn.execute(
             """
             SELECT seq, role, surface, content, tool_name
             FROM episode_events
@@ -665,6 +829,7 @@ class SQLiteBackend:
         context_window: int = 1,
     ) -> list[SearchHit]:
         and_query, or_query = _build_fts_queries(query)
+        terms = _extract_query_terms(query)
         if not or_query:
             return []
         base_clauses: list[str] = []
@@ -709,23 +874,22 @@ class SQLiteBackend:
             ORDER BY rank ASC
             LIMIT ?
         """
-        passes: list[tuple[str, float]] = []
+        passes: list[tuple[str, str, float]] = []
         if and_query:
-            passes.append((and_query, _AND_BOOST_FACTOR))
-        passes.append((or_query, 1.0))
+            passes.append(("and", and_query, _AND_BOOST_FACTOR))
+        passes.append(("or_fallback", or_query, 1.0))
 
-        best_by_lineage: dict[str, tuple[float, sqlite3.Row]] = {}
-        with self._lock:
-            self._ensure_open()
-            parent_rows = self._conn.execute(
+        best_by_lineage: dict[str, tuple[float, str, sqlite3.Row]] = {}
+        with self._reader() as conn:
+            parent_rows = conn.execute(
                 "SELECT DISTINCT session_id, parent_session_id FROM episodes "
                 "WHERE session_id IS NOT NULL AND parent_session_id IS NOT NULL"
             ).fetchall()
             parent_map: dict[str, str] = {
                 r["session_id"]: r["parent_session_id"] for r in parent_rows
             }
-            for fts_expr, boost in passes:
-                rows = self._conn.execute(sql, [fts_expr, *base_params, scan_limit]).fetchall()
+            for mode_name, fts_expr, boost in passes:
+                rows = conn.execute(sql, [fts_expr, *base_params, scan_limit]).fetchall()
                 for row in rows:
                     score = _bm25_to_score(row["rank"]) * boost
                     if row["source"] in _DEMOTED_SOURCES:
@@ -734,7 +898,7 @@ class SQLiteBackend:
                     lineage_key = root or row["episode_id"]
                     existing = best_by_lineage.get(lineage_key)
                     if existing is None or score > existing[0]:
-                        best_by_lineage[lineage_key] = (score, row)
+                        best_by_lineage[lineage_key] = (score, mode_name, row)
                 if len(best_by_lineage) >= limit:
                     break
 
@@ -742,11 +906,12 @@ class SQLiteBackend:
                 best_by_lineage.items(), key=lambda item: item[1][0], reverse=True
             )[:limit]
             hits: list[SearchHit] = []
-            for lineage_key, (score, row) in top_entries:
+            for lineage_key, (score, mode_name, row) in top_entries:
                 matched_seq = int(row["seq"])
                 snippet, window_seqs = self._hydrate_episode_window(
-                    row["episode_id"], matched_seq, context_window, max_snippet_chars
+                    conn, row["episode_id"], matched_seq, context_window, max_snippet_chars
                 )
+                matched_terms, missing_terms = _term_coverage(snippet, terms)
                 hits.append(
                     SearchHit(
                         layer="episodic",
@@ -763,6 +928,10 @@ class SQLiteBackend:
                             "created_at": row["created_at"],
                             "matched_seq": matched_seq,
                             "window_seqs": window_seqs,
+                            "match_mode": mode_name,
+                            "matched_terms": matched_terms,
+                            "missing_terms": missing_terms,
+                            "raw_bm25": score,
                         },
                     )
                 )
@@ -790,9 +959,8 @@ class SQLiteBackend:
         )
 
     def get_file(self, path: str) -> DerivedFile | None:
-        with self._lock:
-            self._ensure_open()
-            row = self._conn.execute(
+        with self._reader() as conn:
+            row = conn.execute(
                 "SELECT * FROM derived_files WHERE path = ?", (path,)
             ).fetchone()
             return self._row_to_file(row) if row is not None else None
@@ -803,13 +971,14 @@ class SQLiteBackend:
         *,
         actor: str = "agent",
         reason: str = "write",
+        preserve_updated_at: bool = False,
     ) -> DerivedFile:
         now = utc_now()
         digest = file.content_hash or _content_hash(file.content)
         with self._lock:
             self._ensure_open()
             existing = self._conn.execute(
-                "SELECT version, created_at, access_count, last_accessed_at "
+                "SELECT version, created_at, updated_at, access_count, last_accessed_at "
                 "FROM derived_files WHERE path = ?",
                 (file.path,),
             ).fetchone()
@@ -817,6 +986,7 @@ class SQLiteBackend:
                 if existing is None:
                     version = 1
                     created_at = file.created_at or now
+                    updated_at_iso = _to_iso(now)
                     self._conn.execute(
                         """
                         INSERT INTO derived_files (
@@ -840,12 +1010,15 @@ class SQLiteBackend:
                             file.access_count,
                             _to_iso(file.last_accessed_at),
                             _to_iso(created_at),
-                            _to_iso(now),
+                            updated_at_iso,
                         ),
                     )
                 else:
                     version = int(existing["version"]) + 1
                     created_at = _from_iso(existing["created_at"]) or now
+                    updated_at_iso = (
+                        existing["updated_at"] if preserve_updated_at else _to_iso(now)
+                    )
                     self._conn.execute(
                         """
                         UPDATE derived_files SET
@@ -865,7 +1038,7 @@ class SQLiteBackend:
                             1 if file.pinned else 0,
                             file.status,
                             version,
-                            _to_iso(now),
+                            updated_at_iso,
                             file.path,
                         ),
                     )
@@ -910,9 +1083,8 @@ class SQLiteBackend:
             params.extend(f"{prefix}%" for prefix in prefixes)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = f"SELECT * FROM derived_files {where} ORDER BY path ASC"
-        with self._lock:
-            self._ensure_open()
-            rows = self._conn.execute(sql, params).fetchall()
+        with self._reader() as conn:
+            rows = conn.execute(sql, params).fetchall()
             return [self._row_to_file(row) for row in rows]
 
     def delete_file(self, path: str, *, actor: str = "agent", reason: str = "archive") -> bool:
@@ -925,9 +1097,8 @@ class SQLiteBackend:
         return True
 
     def list_revisions(self, path: str, *, limit: int = 20) -> list[FileRevision]:
-        with self._lock:
-            self._ensure_open()
-            rows = self._conn.execute(
+        with self._reader() as conn:
+            rows = conn.execute(
                 "SELECT * FROM file_revisions WHERE path = ? ORDER BY version DESC LIMIT ?",
                 (path, limit),
             ).fetchall()
@@ -998,6 +1169,7 @@ class SQLiteBackend:
         before: datetime | None = None,
     ) -> list[SearchHit]:
         and_query, or_query = _build_fts_queries(query)
+        terms = _extract_query_terms(query)
         if not or_query or not prefixes:
             return []
         prefix_sql = " OR ".join("d.path LIKE ?" for _ in prefixes)
@@ -1013,6 +1185,7 @@ class SQLiteBackend:
         scan_limit = max(limit * 4, 20)
         sql = f"""
             SELECT d.path, d.title, d.summary, d.content, d.kind, d.scope_tier, d.updated_at,
+                   snippet(derived_fts, 3, '', '', ' ... ', 40) AS body_snip,
                    bm25(derived_fts) AS rank
             FROM derived_fts
             JOIN derived_files d ON d.id = derived_fts.rowid
@@ -1025,31 +1198,47 @@ class SQLiteBackend:
         """
         # Restrict match to title/summary/content so /users/<user_id>/ path prefixes
         # never cause every file owned by a user to match queries mentioning their name.
-        passes: list[tuple[str, float]] = []
+        passes: list[tuple[str, str, float]] = []
         if and_query:
-            passes.append((f"{{title summary content}} : ({and_query})", _AND_BOOST_FACTOR))
-        passes.append((f"{{title summary content}} : ({or_query})", 1.0))
+            passes.append(("and", f"{{title summary content}} : ({and_query})", _AND_BOOST_FACTOR))
+        passes.append(("or_fallback", f"{{title summary content}} : ({or_query})", 1.0))
 
         best_by_path: dict[str, SearchHit] = {}
-        with self._lock:
-            self._ensure_open()
-            for fts_expr, boost in passes:
-                rows = self._conn.execute(sql, [fts_expr, *base_params, scan_limit]).fetchall()
+        with self._reader() as conn:
+            for mode_name, fts_expr, boost in passes:
+                rows = conn.execute(sql, [fts_expr, *base_params, scan_limit]).fetchall()
                 for row in rows:
                     score = _bm25_to_score(row["rank"]) * boost
                     path = row["path"]
                     existing = best_by_path.get(path)
                     if existing is None or score > existing.score:
+                        snip_parts: list[str] = []
+                        summary = str(row["summary"] or "").strip()
+                        body_snip = str(row["body_snip"] or "").strip()
+                        if summary:
+                            snip_parts.append(summary)
+                        if body_snip and body_snip not in summary:
+                            snip_parts.append(body_snip)
+                        elif not snip_parts:
+                            snip_parts.append(str(row["content"] or ""))
+                        snippet = _truncate("\n".join(snip_parts), max_snippet_chars)
+                        matched_terms, missing_terms = _term_coverage(
+                            f"{row['title']} {summary} {row['content']}", terms
+                        )
                         best_by_path[path] = SearchHit(
                             layer="derived",
                             target=path,
                             title=row["title"] or path,
-                            snippet=_truncate(row["summary"] or row["content"], max_snippet_chars),
+                            snippet=snippet,
                             score=score,
                             metadata={
                                 "kind": row["kind"],
                                 "scope_tier": row["scope_tier"],
                                 "updated_at": row["updated_at"],
+                                "match_mode": mode_name,
+                                "matched_terms": matched_terms,
+                                "missing_terms": missing_terms,
+                                "raw_bm25": score,
                             },
                         )
                 if len(best_by_path) >= limit:
@@ -1086,9 +1275,8 @@ class SQLiteBackend:
         scope_tier: str = "global",
         owner_id: str = "global",
     ) -> Recipe | None:
-        with self._lock:
-            self._ensure_open()
-            row = self._conn.execute(
+        with self._reader() as conn:
+            row = conn.execute(
                 "SELECT * FROM recipes WHERE scope_tier = ? AND owner_id = ? AND slug = ?",
                 (scope_tier, owner_id, slug),
             ).fetchone()
@@ -1198,9 +1386,8 @@ class SQLiteBackend:
             params.extend(owner_ids)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = f"SELECT * FROM recipes {where} ORDER BY scope_tier ASC, slug ASC"
-        with self._lock:
-            self._ensure_open()
-            rows = self._conn.execute(sql, params).fetchall()
+        with self._reader() as conn:
+            rows = conn.execute(sql, params).fetchall()
             return [self._row_to_recipe(row) for row in rows]
 
     def record_recipe_usage(
@@ -1256,10 +1443,9 @@ class SQLiteBackend:
         passes.append((or_query, 1.0))
 
         best_by_slug: dict[tuple[str, str, str], SearchHit] = {}
-        with self._lock:
-            self._ensure_open()
+        with self._reader() as conn:
             for fts_expr, boost in passes:
-                rows = self._conn.execute(sql, [fts_expr, *base_params]).fetchall()
+                rows = conn.execute(sql, [fts_expr, *base_params]).fetchall()
                 for row in rows:
                     score = _bm25_to_score(row["rank"]) * boost
                     key = (row["scope_tier"], row["owner_id"], row["slug"])
@@ -1322,9 +1508,8 @@ class SQLiteBackend:
         self,
         layer: Literal["derived", "episodic"],
     ) -> list[tuple[str, str, list[float]]]:
-        with self._lock:
-            self._ensure_open()
-            rows = self._conn.execute(
+        with self._reader() as conn:
+            rows = conn.execute(
                 "SELECT target, owner_scope, vector_json FROM embeddings WHERE layer = ?",
                 (layer,),
             ).fetchall()
@@ -1378,9 +1563,8 @@ class SQLiteBackend:
         return mutation
 
     def get_pending_mutation(self, mutation_id: str) -> PendingMutation | None:
-        with self._lock:
-            self._ensure_open()
-            row = self._conn.execute(
+        with self._reader() as conn:
+            row = conn.execute(
                 "SELECT * FROM pending_mutations WHERE id = ?", (mutation_id,)
             ).fetchone()
             return self._row_to_mutation(row) if row is not None else None
@@ -1401,9 +1585,8 @@ class SQLiteBackend:
             params.append(action)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = f"SELECT * FROM pending_mutations {where} ORDER BY created_at ASC"
-        with self._lock:
-            self._ensure_open()
-            rows = self._conn.execute(sql, params).fetchall()
+        with self._reader() as conn:
+            rows = conn.execute(sql, params).fetchall()
             return [self._row_to_mutation(row) for row in rows]
 
     def resolve_pending_mutation(
@@ -1436,9 +1619,8 @@ class SQLiteBackend:
             self._conn.commit()
 
     def list_dream_runs(self, *, limit: int = 20) -> list[DreamReport]:
-        with self._lock:
-            self._ensure_open()
-            rows = self._conn.execute(
+        with self._reader() as conn:
+            rows = conn.execute(
                 "SELECT report_json FROM dream_runs ORDER BY started_at DESC LIMIT ?",
                 (limit,),
             ).fetchall()

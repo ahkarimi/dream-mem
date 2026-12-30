@@ -55,7 +55,12 @@ def test_zero_llm_deterministic_maintenance_skips_pinned(tmp_path: Path) -> None
         assert real.files_marked_stale == 1
         assert real.files_archived == 1
         assert mem.fetch(f_old.path, alice).status == "stale"
-        assert mem.fetch(f_stale.path, alice).status == "archived"
+        try:
+            mem.fetch(f_stale.path, alice)
+            raise AssertionError("Archived file should be hidden by default")
+        except FileNotFoundError:
+            pass
+        assert mem.fetch(f_stale.path, alice, include_archived=True).status == "archived"
         assert mem.fetch(f_pin.path, alice).status == "active"
 
 
@@ -167,7 +172,12 @@ def test_dreaming_stages_facts_deletes_verified_recipes_and_splits(tmp_path: Pat
             mem.approve(pending.id)
 
         assert "RECIPE: latency-check" in mem.load_recipe("latency-check", alice)
-        assert mem.fetch("/users/alice/obsolete.md", alice).status == "archived"
-        assert mem.fetch("/users/alice/huge.md", alice).status == "archived"
+        for archived_path in ("/users/alice/obsolete.md", "/users/alice/huge.md"):
+            try:
+                mem.fetch(archived_path, alice)
+                raise AssertionError(f"{archived_path} should be hidden by default")
+            except FileNotFoundError:
+                pass
+            assert mem.fetch(archived_path, alice, include_archived=True).status == "archived"
         assert mem.fetch("/users/alice/part-a.md", alice).status == "active"
         assert mem.fetch("/users/alice/part-b.md", alice).status == "active"

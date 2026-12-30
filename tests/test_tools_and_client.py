@@ -26,6 +26,7 @@ def test_tool_schemas_and_dispatcher_round_trip(mem: DreamMem) -> None:
     assert names == {
         "fetch_memory",
         "search_memory",
+        "read_episode",
         "load_recipe",
         "add_memory",
         "update_memory",
@@ -84,6 +85,28 @@ def test_tool_schemas_and_dispatcher_round_trip(mem: DreamMem) -> None:
     with pytest.raises(ApprovalRequiredError):
         mem.delete("/users/alice/style.md", alice)
     assert mem.delete("/users/alice/style.md", alice, force=True) is True
+
+    # search_memory returns rich metadata & read_episode enforces ACL.
+    ep = mem.log_turn(alice, "Remind me about billing dates", "Billing closes on the 30th.")
+    s_res = json.loads(
+        mem.handle_tool_call("search_memory", {"query": "billing", "layer": "episodic"}, alice)
+    )
+    assert s_res["ok"] is True
+    assert s_res["hits"][0]["episode_id"] == ep.id
+    assert s_res["hits"][0]["created_at"]
+    assert s_res["hits"][0]["match_mode"] == "or_fallback"
+
+    r_ok = json.loads(
+        mem.handle_tool_call("read_episode", {"episode_id": ep.id, "window": 2}, alice)
+    )
+    assert r_ok["ok"] is True
+    assert r_ok["created_at"]
+    assert len(r_ok["events"]) == 2
+    r_denied = json.loads(
+        mem.handle_tool_call("read_episode", {"episode_id": ep.id, "window": 2}, bob)
+    )
+    assert r_denied["ok"] is False
+    assert r_denied["code"] == "scope_violation"
 
 
 def test_frozen_turn_context_preserves_session_prefix(mem: DreamMem) -> None:

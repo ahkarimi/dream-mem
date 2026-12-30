@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Sync dependencies
+        run: uv sync --python ${{ matrix.python-version }}
+
+      - name: Run pytest
+        run: uv run pytest -v
+
+      - name: Run ruff
+        run: uv run ruff check src tests examples benchmarks
+
+      - name: Run mypy
+        run: uv run mypy src
+
+      - name: Run offline examples
+        run: |
+          uv run python examples/01_quickstart.py
+          uv run python examples/02_agent_loop_prefix_cache.py
+          uv run python examples/03_recipe_verification.py
+          uv run python examples/04_session_and_autodream.py
+          uv run python examples/05_dream_diff_showcase.py
+
+      - name: Run offline benchmark suites
+        run: |
+          uv run python benchmarks/unfair_advantage.py --offline --output /tmp/ua_offline.json
+          uv run python benchmarks/locomo.py --smoke --output /tmp/locomo_smoke.json
+          uv run python benchmarks/longmemeval.py --smoke --output /tmp/lme_smoke.json

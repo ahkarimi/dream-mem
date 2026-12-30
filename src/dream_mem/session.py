@@ -191,8 +191,8 @@ class MemorySession:
             metadata=metadata,
         )
 
-    def fetch(self, path: str) -> DerivedFile:
-        return self._mem.fetch(path, self.scope)
+    def fetch(self, path: str, *, include_archived: bool = False) -> DerivedFile:
+        return self._mem.fetch(path, self.scope, include_archived=include_archived)
 
     def add(
         self,
@@ -372,8 +372,8 @@ class AsyncMemorySession:
             metadata=metadata,
         )
 
-    async def fetch(self, path: str) -> DerivedFile:
-        return await self._amem.fetch(path, self.scope)
+    async def fetch(self, path: str, *, include_archived: bool = False) -> DerivedFile:
+        return await self._amem.fetch(path, self.scope, include_archived=include_archived)
 
     async def add(
         self,

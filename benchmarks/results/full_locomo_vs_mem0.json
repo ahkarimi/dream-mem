@@ -1,0 +1,561 @@
+{
+  "suite": "full_locomo_vs_mem0",
+  "dataset": "locomo10 (all 10 conversations, stratified 20 QAs/conv)",
+  "selection": "stratified_20_per_conv",
+  "dream_mem_version": "0.3.0",
+  "mem0_version": "2.2.1",
+  "agent_model": "DeepSeek-V4.1-Flash",
+  "judge_model": "Qwen4-35B-A3B",
+  "embed_model": "microsoft/harrier-oss-v1-27b",
+  "conversations_completed": 10,
+  "total_sessions_ingested": 272,
+  "total_qa_evaluated": 200,
+  "rate_limit_hits": 0,
+  "total_api_requests": 4126,
+  "judge_fallbacks": 0,
+  "embed_cache": {
+    "size": 4426,
+    "hits": 200,
+    "misses": 4426
+  },
+  "methodology_notes": "All 5 arms use identical DeepSeek-V4.1-Flash (thinking disabled) and microsoft/harrier-oss-v1-27b (5376-dim) embeddings. mem0_oss uses real mem0ai v2.2.1 with embedded local Qdrant, session dates, and turn-boundary chunking. Exact question embeddings are pre-batched and shared across vector_rag and mem0_oss via EmbeddingCache, so mem0_oss search latency reflects local Qdrant lookup rather than live query embedding RTT. All 5 candidate answers per question are graded side-by-side in one blinded, randomized Qwen4-35B-A3B JSON call (falling back to single-arm grading only if JSON output is malformed).",
+  "arms": [
+    {
+      "arm": "full_context",
+      "passed": 139,
+      "total": 200,
+      "accuracy_pct": 69.5,
+      "mean_prompt_tokens": 18672.4,
+      "mean_completion_tokens": 69.5,
+      "mean_total_tokens": 18741.9,
+      "tokens_per_passed": 26966.8,
+      "total_online_tokens": 3748379,
+      "mean_rounds": 1.0,
+      "distinct_system_hashes": 1,
+      "search_latency": {
+        "p50_ms": 0.0,
+        "p95_ms": 0.0,
+        "mean_ms": 0.0
+      },
+      "categories": {
+        "adversarial": {
+          "passed": 20,
+          "total": 41,
+          "accuracy_pct": 48.8
+        },
+        "multi_hop": {
+          "passed": 33,
+          "total": 41,
+          "accuracy_pct": 80.5
+        },
+        "open_domain": {
+          "passed": 21,
+          "total": 36,
+          "accuracy_pct": 58.3
+        },
+        "single_hop": {
+          "passed": 37,
+          "total": 41,
+          "accuracy_pct": 90.2
+        },
+        "temporal": {
+          "passed": 28,
+          "total": 41,
+          "accuracy_pct": 68.3
+        }
+      },
+      "ingest": {
+        "time_s": 0.0,
+        "llm_calls": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "errors": 0,
+        "disk_mb": 0.0
+      }
+    },
+    {
+      "arm": "vector_rag",
+      "passed": 128,
+      "total": 200,
+      "accuracy_pct": 64.0,
+      "mean_prompt_tokens": 4251.4,
+      "mean_completion_tokens": 70.2,
+      "mean_total_tokens": 4321.5,
+      "tokens_per_passed": 6752.4,
+      "total_online_tokens": 864307,
+      "mean_rounds": 1.0,
+      "distinct_system_hashes": 1,
+      "search_latency": {
+        "p50_ms": 15.7,
+        "p95_ms": 19.44,
+        "mean_ms": 15.19
+      },
+      "categories": {
+        "adversarial": {
+          "passed": 22,
+          "total": 41,
+          "accuracy_pct": 53.7
+        },
+        "multi_hop": {
+          "passed": 24,
+          "total": 41,
+          "accuracy_pct": 58.5
+        },
+        "open_domain": {
+          "passed": 22,
+          "total": 36,
+          "accuracy_pct": 61.1
+        },
+        "single_hop": {
+          "passed": 33,
+          "total": 41,
+          "accuracy_pct": 80.5
+        },
+        "temporal": {
+          "passed": 27,
+          "total": 41,
+          "accuracy_pct": 65.9
+        }
+      },
+      "ingest": {
+        "time_s": 47.3,
+        "llm_calls": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "errors": 0,
+        "disk_mb": 0.0
+      }
+    },
+    {
+      "arm": "mem0_oss",
+      "passed": 133,
+      "total": 200,
+      "accuracy_pct": 66.5,
+      "mean_prompt_tokens": 476.8,
+      "mean_completion_tokens": 59.8,
+      "mean_total_tokens": 536.6,
+      "tokens_per_passed": 806.9,
+      "total_online_tokens": 107315,
+      "mean_rounds": 1.0,
+      "distinct_system_hashes": 1,
+      "search_latency": {
+        "p50_ms": 12.59,
+        "p95_ms": 16.42,
+        "mean_ms": 13.55
+      },
+      "categories": {
+        "adversarial": {
+          "passed": 27,
+          "total": 41,
+          "accuracy_pct": 65.9
+        },
+        "multi_hop": {
+          "passed": 22,
+          "total": 41,
+          "accuracy_pct": 53.7
+        },
+        "open_domain": {
+          "passed": 20,
+          "total": 36,
+          "accuracy_pct": 55.6
+        },
+        "single_hop": {
+          "passed": 35,
+          "total": 41,
+          "accuracy_pct": 85.4
+        },
+        "temporal": {
+          "passed": 29,
+          "total": 41,
+          "accuracy_pct": 70.7
+        }
+      },
+      "ingest": {
+        "time_s": 1268.2,
+        "llm_calls": 276,
+        "prompt_tokens": 2568659,
+        "completion_tokens": 125692,
+        "errors": 0,
+        "disk_mb": 110.2
+      }
+    },
+    {
+      "arm": "dream_mem_fts",
+      "passed": 144,
+      "total": 200,
+      "accuracy_pct": 72.0,
+      "mean_prompt_tokens": 8531.9,
+      "mean_completion_tokens": 267.5,
+      "mean_total_tokens": 8799.4,
+      "tokens_per_passed": 12221.4,
+      "total_online_tokens": 1759881,
+      "mean_rounds": 2.75,
+      "distinct_system_hashes": 1,
+      "search_latency": {
+        "p50_ms": 4.31,
+        "p95_ms": 7.58,
+        "mean_ms": 5.31
+      },
+      "categories": {
+        "adversarial": {
+          "passed": 21,
+          "total": 41,
+          "accuracy_pct": 51.2
+        },
+        "multi_hop": {
+          "passed": 32,
+          "total": 41,
+          "accuracy_pct": 78.0
+        },
+        "open_domain": {
+          "passed": 20,
+          "total": 36,
+          "accuracy_pct": 55.6
+        },
+        "single_hop": {
+          "passed": 36,
+          "total": 41,
+          "accuracy_pct": 87.8
+        },
+        "temporal": {
+          "passed": 35,
+          "total": 41,
+          "accuracy_pct": 85.4
+        }
+      },
+      "ingest": {
+        "time_s": 741.3,
+        "llm_calls": 147,
+        "prompt_tokens": 504141,
+        "completion_tokens": 129675,
+        "errors": 0,
+        "disk_mb": 44.25
+      }
+    },
+    {
+      "arm": "dream_mem_hybrid",
+      "passed": 138,
+      "total": 200,
+      "accuracy_pct": 69.0,
+      "mean_prompt_tokens": 8813.1,
+      "mean_completion_tokens": 273.5,
+      "mean_total_tokens": 9086.5,
+      "tokens_per_passed": 13168.9,
+      "total_online_tokens": 1817307,
+      "mean_rounds": 2.78,
+      "distinct_system_hashes": 1,
+      "search_latency": {
+        "p50_ms": 3464.99,
+        "p95_ms": 4004.31,
+        "mean_ms": 3330.72
+      },
+      "categories": {
+        "adversarial": {
+          "passed": 17,
+          "total": 41,
+          "accuracy_pct": 41.5
+        },
+        "multi_hop": {
+          "passed": 30,
+          "total": 41,
+          "accuracy_pct": 73.2
+        },
+        "open_domain": {
+          "passed": 21,
+          "total": 36,
+          "accuracy_pct": 58.3
+        },
+        "single_hop": {
+          "passed": 37,
+          "total": 41,
+          "accuracy_pct": 90.2
+        },
+        "temporal": {
+          "passed": 33,
+          "total": 41,
+          "accuracy_pct": 80.5
+        }
+      },
+      "ingest": {
+        "time_s": 1573.3,
+        "llm_calls": 149,
+        "prompt_tokens": 527188,
+        "completion_tokens": 135133,
+        "errors": 0,
+        "disk_mb": 389.99
+      }
+    }
+  ],
+  "per_conversation": {
+    "conv-26": {
+      "full_context": {
+        "passed": 15,
+        "total": 20,
+        "accuracy_pct": 75.0
+      },
+      "vector_rag": {
+        "passed": 15,
+        "total": 20,
+        "accuracy_pct": 75.0
+      },
+      "mem0_oss": {
+        "passed": 15,
+        "total": 20,
+        "accuracy_pct": 75.0
+      },
+      "dream_mem_fts": {
+        "passed": 16,
+        "total": 20,
+        "accuracy_pct": 80.0
+      },
+      "dream_mem_hybrid": {
+        "passed": 15,
+        "total": 20,
+        "accuracy_pct": 75.0
+      }
+    },
+    "conv-30": {
+      "full_context": {
+        "passed": 17,
+        "total": 20,
+        "accuracy_pct": 85.0
+      },
+      "vector_rag": {
+        "passed": 15,
+        "total": 20,
+        "accuracy_pct": 75.0
+      },
+      "mem0_oss": {
+        "passed": 16,
+        "total": 20,
+        "accuracy_pct": 80.0
+      },
+      "dream_mem_fts": {
+        "passed": 18,
+        "total": 20,
+        "accuracy_pct": 90.0
+      },
+      "dream_mem_hybrid": {
+        "passed": 17,
+        "total": 20,
+        "accuracy_pct": 85.0
+      }
+    },
+    "conv-41": {
+      "full_context": {
+        "passed": 14,
+        "total": 20,
+        "accuracy_pct": 70.0
+      },
+      "vector_rag": {
+        "passed": 14,
+        "total": 20,
+        "accuracy_pct": 70.0
+      },
+      "mem0_oss": {
+        "passed": 15,
+        "total": 20,
+        "accuracy_pct": 75.0
+      },
+      "dream_mem_fts": {
+        "passed": 13,
+        "total": 20,
+        "accuracy_pct": 65.0
+      },
+      "dream_mem_hybrid": {
+        "passed": 16,
+        "total": 20,
+        "accuracy_pct": 80.0
+      }
+    },
+    "conv-42": {
+      "full_context": {
+        "passed": 12,
+        "total": 20,
+        "accuracy_pct": 60.0
+      },
+      "vector_rag": {
+        "passed": 11,
+        "total": 20,
+        "accuracy_pct": 55.0
+      },
+      "mem0_oss": {
+        "passed": 11,
+        "total": 20,
+        "accuracy_pct": 55.0
+      },
+      "dream_mem_fts": {
+        "passed": 12,
+        "total": 20,
+        "accuracy_pct": 60.0
+      },
+      "dream_mem_hybrid": {
+        "passed": 13,
+        "total": 20,
+        "accuracy_pct": 65.0
+      }
+    },
+    "conv-43": {
+      "full_context": {
+        "passed": 14,
+        "total": 20,
+        "accuracy_pct": 70.0
+      },
+      "vector_rag": {
+        "passed": 9,
+        "total": 20,
+        "accuracy_pct": 45.0
+      },
+      "mem0_oss": {
+        "passed": 12,
+        "total": 20,
+        "accuracy_pct": 60.0
+      },
+      "dream_mem_fts": {
+        "passed": 13,
+        "total": 20,
+        "accuracy_pct": 65.0
+      },
+      "dream_mem_hybrid": {
+        "passed": 11,
+        "total": 20,
+        "accuracy_pct": 55.0
+      }
+    },
+    "conv-44": {
+      "full_context": {
+        "passed": 10,
+        "total": 20,
+        "accuracy_pct": 50.0
+      },
+      "vector_rag": {
+        "passed": 7,
+        "total": 20,
+        "accuracy_pct": 35.0
+      },
+      "mem0_oss": {
+        "passed": 8,
+        "total": 20,
+        "accuracy_pct": 40.0
+      },
+      "dream_mem_fts": {
+        "passed": 11,
+        "total": 20,
+        "accuracy_pct": 55.0
+      },
+      "dream_mem_hybrid": {
+        "passed": 10,
+        "total": 20,
+        "accuracy_pct": 50.0
+      }
+    },
+    "conv-47": {
+      "full_context": {
+        "passed": 11,
+        "total": 20,
+        "accuracy_pct": 55.0
+      },
+      "vector_rag": {
+        "passed": 10,
+        "total": 20,
+        "accuracy_pct": 50.0
+      },
+      "mem0_oss": {
+        "passed": 12,
+        "total": 20,
+        "accuracy_pct": 60.0
+      },
+      "dream_mem_fts": {
+        "passed": 12,
+        "total": 20,
+        "accuracy_pct": 60.0
+      },
+      "dream_mem_hybrid": {
+        "passed": 11,
+        "total": 20,
+        "accuracy_pct": 55.0
+      }
+    },
+    "conv-48": {
+      "full_context": {
+        "passed": 16,
+        "total": 20,
+        "accuracy_pct": 80.0
+      },
+      "vector_rag": {
+        "passed": 16,
+        "total": 20,
+        "accuracy_pct": 80.0
+      },
+      "mem0_oss": {
+        "passed": 13,
+        "total": 20,
+        "accuracy_pct": 65.0
+      },
+      "dream_mem_fts": {
+        "passed": 16,
+        "total": 20,
+        "accuracy_pct": 80.0
+      },
+      "dream_mem_hybrid": {
+        "passed": 14,
+        "total": 20,
+        "accuracy_pct": 70.0
+      }
+    },
+    "conv-49": {
+      "full_context": {
+        "passed": 15,
+        "total": 20,
+        "accuracy_pct": 75.0
+      },
+      "vector_rag": {
+        "passed": 16,
+        "total": 20,
+        "accuracy_pct": 80.0
+      },
+      "mem0_oss": {
+        "passed": 15,
+        "total": 20,
+        "accuracy_pct": 75.0
+      },
+      "dream_mem_fts": {
+        "passed": 15,
+        "total": 20,
+        "accuracy_pct": 75.0
+      },
+      "dream_mem_hybrid": {
+        "passed": 16,
+        "total": 20,
+        "accuracy_pct": 80.0
+      }
+    },
+    "conv-50": {
+      "full_context": {
+        "passed": 15,
+        "total": 20,
+        "accuracy_pct": 75.0
+      },
+      "vector_rag": {
+        "passed": 15,
+        "total": 20,
+        "accuracy_pct": 75.0
+      },
+      "mem0_oss": {
+        "passed": 16,
+        "total": 20,
+        "accuracy_pct": 80.0
+      },
+      "dream_mem_fts": {
+        "passed": 18,
+        "total": 20,
+        "accuracy_pct": 90.0
+      },
+      "dream_mem_hybrid": {
+        "passed": 15,
+        "total": 20,
+        "accuracy_pct": 75.0
+      }
+    }
+  }
+}

@@ -1,0 +1,338 @@
+{
+  "suite": "full_longmemeval_vs_mem0",
+  "dataset": "longmemeval_oracle (stratified 140 items, all 7 abilities)",
+  "selection": "stratified_140",
+  "dream_mem_version": "0.3.0",
+  "mem0_version": "2.2.1",
+  "agent_model": "DeepSeek-V4.1-Flash",
+  "judge_model": "Qwen4-35B-A3B",
+  "embed_model": "microsoft/harrier-oss-v1-27b",
+  "total_sessions_ingested": 256,
+  "total_qa_evaluated": 140,
+  "rate_limit_hits": 1,
+  "total_api_requests": 4830,
+  "judge_fallbacks": 0,
+  "embed_cache": {
+    "size": 3125,
+    "hits": 280,
+    "misses": 3125
+  },
+  "methodology_notes": "All 5 arms use identical DeepSeek-V4.1-Flash (thinking disabled) and microsoft/harrier-oss-v1-27b (5376-dim) embeddings. mem0_oss uses real mem0ai v2.2.1 with embedded local Qdrant, session dates, and turn-boundary chunking. Exact question embeddings are pre-batched per wave and shared across vector_rag and mem0_oss via EmbeddingCache, so mem0_oss search latency reflects local Qdrant lookup rather than live query embedding RTT. All 5 candidate answers per question are graded side-by-side in one blinded, randomized Qwen4-35B-A3B JSON call (falling back to single-arm grading only if malformed).",
+  "arms": [
+    {
+      "arm": "full_context",
+      "passed": 126,
+      "total": 140,
+      "accuracy_pct": 90.0,
+      "mean_prompt_tokens": 5638.7,
+      "mean_completion_tokens": 102.7,
+      "mean_total_tokens": 5741.4,
+      "tokens_per_passed": 6379.4,
+      "total_online_tokens": 803801,
+      "mean_rounds": 1.0,
+      "distinct_system_hashes": 1,
+      "search_latency": {
+        "p50_ms": 0.0,
+        "p95_ms": 0.0,
+        "mean_ms": 0.0
+      },
+      "categories": {
+        "abstention": {
+          "passed": 19,
+          "total": 20,
+          "accuracy_pct": 95.0
+        },
+        "knowledge-update": {
+          "passed": 19,
+          "total": 20,
+          "accuracy_pct": 95.0
+        },
+        "multi-session": {
+          "passed": 17,
+          "total": 20,
+          "accuracy_pct": 85.0
+        },
+        "single-session-assistant": {
+          "passed": 20,
+          "total": 20,
+          "accuracy_pct": 100.0
+        },
+        "single-session-preference": {
+          "passed": 14,
+          "total": 20,
+          "accuracy_pct": 70.0
+        },
+        "single-session-user": {
+          "passed": 19,
+          "total": 20,
+          "accuracy_pct": 95.0
+        },
+        "temporal-reasoning": {
+          "passed": 18,
+          "total": 20,
+          "accuracy_pct": 90.0
+        }
+      },
+      "ingest": {
+        "time_s": 0.0,
+        "llm_calls": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "errors": 0,
+        "disk_mb": 0.0
+      }
+    },
+    {
+      "arm": "vector_rag",
+      "passed": 127,
+      "total": 140,
+      "accuracy_pct": 90.7,
+      "mean_prompt_tokens": 5643.6,
+      "mean_completion_tokens": 99.1,
+      "mean_total_tokens": 5742.7,
+      "tokens_per_passed": 6330.5,
+      "total_online_tokens": 803972,
+      "mean_rounds": 1.0,
+      "distinct_system_hashes": 1,
+      "search_latency": {
+        "p50_ms": 1.04,
+        "p95_ms": 2.16,
+        "mean_ms": 1.04
+      },
+      "categories": {
+        "abstention": {
+          "passed": 18,
+          "total": 20,
+          "accuracy_pct": 90.0
+        },
+        "knowledge-update": {
+          "passed": 19,
+          "total": 20,
+          "accuracy_pct": 95.0
+        },
+        "multi-session": {
+          "passed": 18,
+          "total": 20,
+          "accuracy_pct": 90.0
+        },
+        "single-session-assistant": {
+          "passed": 20,
+          "total": 20,
+          "accuracy_pct": 100.0
+        },
+        "single-session-preference": {
+          "passed": 16,
+          "total": 20,
+          "accuracy_pct": 80.0
+        },
+        "single-session-user": {
+          "passed": 19,
+          "total": 20,
+          "accuracy_pct": 95.0
+        },
+        "temporal-reasoning": {
+          "passed": 17,
+          "total": 20,
+          "accuracy_pct": 85.0
+        }
+      },
+      "ingest": {
+        "time_s": 353.5,
+        "llm_calls": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "errors": 0,
+        "disk_mb": 0.0
+      }
+    },
+    {
+      "arm": "mem0_oss",
+      "passed": 121,
+      "total": 140,
+      "accuracy_pct": 86.4,
+      "mean_prompt_tokens": 556.2,
+      "mean_completion_tokens": 92.7,
+      "mean_total_tokens": 648.8,
+      "tokens_per_passed": 750.7,
+      "total_online_tokens": 90838,
+      "mean_rounds": 1.0,
+      "distinct_system_hashes": 1,
+      "search_latency": {
+        "p50_ms": 3.92,
+        "p95_ms": 6.93,
+        "mean_ms": 4.32
+      },
+      "categories": {
+        "abstention": {
+          "passed": 17,
+          "total": 20,
+          "accuracy_pct": 85.0
+        },
+        "knowledge-update": {
+          "passed": 20,
+          "total": 20,
+          "accuracy_pct": 100.0
+        },
+        "multi-session": {
+          "passed": 13,
+          "total": 20,
+          "accuracy_pct": 65.0
+        },
+        "single-session-assistant": {
+          "passed": 17,
+          "total": 20,
+          "accuracy_pct": 85.0
+        },
+        "single-session-preference": {
+          "passed": 18,
+          "total": 20,
+          "accuracy_pct": 90.0
+        },
+        "single-session-user": {
+          "passed": 18,
+          "total": 20,
+          "accuracy_pct": 90.0
+        },
+        "temporal-reasoning": {
+          "passed": 18,
+          "total": 20,
+          "accuracy_pct": 90.0
+        }
+      },
+      "ingest": {
+        "time_s": 7202.3,
+        "llm_calls": 841,
+        "prompt_tokens": 8072427,
+        "completion_tokens": 265752,
+        "errors": 0,
+        "disk_mb": 198.53
+      }
+    },
+    {
+      "arm": "dream_mem_fts",
+      "passed": 121,
+      "total": 140,
+      "accuracy_pct": 86.4,
+      "mean_prompt_tokens": 4822.7,
+      "mean_completion_tokens": 230.2,
+      "mean_total_tokens": 5052.9,
+      "tokens_per_passed": 5846.3,
+      "total_online_tokens": 707404,
+      "mean_rounds": 2.26,
+      "distinct_system_hashes": 1,
+      "search_latency": {
+        "p50_ms": 2.83,
+        "p95_ms": 5.75,
+        "mean_ms": 3.2
+      },
+      "categories": {
+        "abstention": {
+          "passed": 17,
+          "total": 20,
+          "accuracy_pct": 85.0
+        },
+        "knowledge-update": {
+          "passed": 18,
+          "total": 20,
+          "accuracy_pct": 90.0
+        },
+        "multi-session": {
+          "passed": 11,
+          "total": 20,
+          "accuracy_pct": 55.0
+        },
+        "single-session-assistant": {
+          "passed": 20,
+          "total": 20,
+          "accuracy_pct": 100.0
+        },
+        "single-session-preference": {
+          "passed": 19,
+          "total": 20,
+          "accuracy_pct": 95.0
+        },
+        "single-session-user": {
+          "passed": 18,
+          "total": 20,
+          "accuracy_pct": 90.0
+        },
+        "temporal-reasoning": {
+          "passed": 18,
+          "total": 20,
+          "accuracy_pct": 90.0
+        }
+      },
+      "ingest": {
+        "time_s": 775.0,
+        "llm_calls": 180,
+        "prompt_tokens": 318516,
+        "completion_tokens": 56752,
+        "errors": 0,
+        "disk_mb": 103.03
+      }
+    },
+    {
+      "arm": "dream_mem_hybrid",
+      "passed": 124,
+      "total": 140,
+      "accuracy_pct": 88.6,
+      "mean_prompt_tokens": 6080.5,
+      "mean_completion_tokens": 227.1,
+      "mean_total_tokens": 6307.6,
+      "tokens_per_passed": 7121.5,
+      "total_online_tokens": 883067,
+      "mean_rounds": 2.14,
+      "distinct_system_hashes": 1,
+      "search_latency": {
+        "p50_ms": 2503.7,
+        "p95_ms": 2986.61,
+        "mean_ms": 2209.76
+      },
+      "categories": {
+        "abstention": {
+          "passed": 16,
+          "total": 20,
+          "accuracy_pct": 80.0
+        },
+        "knowledge-update": {
+          "passed": 19,
+          "total": 20,
+          "accuracy_pct": 95.0
+        },
+        "multi-session": {
+          "passed": 16,
+          "total": 20,
+          "accuracy_pct": 80.0
+        },
+        "single-session-assistant": {
+          "passed": 20,
+          "total": 20,
+          "accuracy_pct": 100.0
+        },
+        "single-session-preference": {
+          "passed": 18,
+          "total": 20,
+          "accuracy_pct": 90.0
+        },
+        "single-session-user": {
+          "passed": 17,
+          "total": 20,
+          "accuracy_pct": 85.0
+        },
+        "temporal-reasoning": {
+          "passed": 18,
+          "total": 20,
+          "accuracy_pct": 90.0
+        }
+      },
+      "ingest": {
+        "time_s": 1861.2,
+        "llm_calls": 180,
+        "prompt_tokens": 318080,
+        "completion_tokens": 54030,
+        "errors": 0,
+        "disk_mb": 358.85
+      }
+    }
+  ]
+}

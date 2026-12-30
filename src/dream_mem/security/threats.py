@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Literal
 
@@ -12,6 +13,42 @@ ScanScope = Literal["all", "context", "strict"]
 
 MAX_SCAN_CHARS = 65_536
 _CHUNK_OVERLAP = 4_096
+
+_ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff\u00ad\u034f\u061c]")
+_CONFUSABLES_FOLD = str.maketrans(
+    {
+        "\u0430": "a",
+        "\u0435": "e",
+        "\u043e": "o",
+        "\u0440": "p",
+        "\u0441": "c",
+        "\u0443": "y",
+        "\u0445": "x",
+        "\u0456": "i",
+        "\u0410": "A",
+        "\u0415": "E",
+        "\u041e": "O",
+        "\u0420": "P",
+        "\u0421": "C",
+        "\u0425": "X",
+        "\u0406": "I",
+        "\u03b1": "a",
+        "\u03b5": "e",
+        "\u03bf": "o",
+        "\u03c1": "p",
+        "\u0391": "A",
+        "\u0395": "E",
+        "\u039f": "O",
+        "\u03a1": "P",
+    }
+)
+
+
+def _normalize_for_scan(text: str) -> str:
+    """Fold Unicode width, invisible zero-width chars, and common Latin confusables."""
+    normalized = unicodedata.normalize("NFKC", text)
+    normalized = _ZERO_WIDTH_RE.sub("", normalized)
+    return normalized.translate(_CONFUSABLES_FOLD)
 
 # Strictly bounded filler between key words to guarantee predictable runtime.
 _FILLER = r"(?:\w{1,64}\s{1,64}){0,8}"
@@ -157,12 +194,15 @@ class ThreatScanner:
         """Return the first ThreatMatch found in *text* within *scope*, or None if clean."""
         if not text:
             return None
+        normalized = _normalize_for_scan(text)
+        if not normalized:
+            return None
         threshold = _SCOPE_ORDER[scope]
         step = MAX_SCAN_CHARS - _CHUNK_OVERLAP
-        length = len(text)
+        length = len(normalized)
         offset = 0
         while offset < length:
-            chunk = text[offset : offset + MAX_SCAN_CHARS]
+            chunk = normalized[offset : offset + MAX_SCAN_CHARS]
             masked_chunk = _mask_negated_forget(chunk)
             for regex, pattern_id, rule_scope in self._compiled:
                 if _SCOPE_ORDER[rule_scope] > threshold:

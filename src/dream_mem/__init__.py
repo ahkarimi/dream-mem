@@ -53,7 +53,7 @@ from dream_mem.security import (
 from dream_mem.session import AsyncMemorySession, MemorySession
 from dream_mem.storage import SQLiteBackend, StorageBackend, parse_time_bound
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "ApprovalRequiredError",

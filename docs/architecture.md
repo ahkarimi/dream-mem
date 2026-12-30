@@ -16,7 +16,8 @@ This document details the internal design of `dream-mem`: virtual-filesystem nam
    - Hierarchical markdown documents addressed by canonical Unix-style paths:
      - `/global/<...>` — readable by all scopes; writable only with `elevated=True` or via approval.
      - `/orgs/<org_id>/<...>` — readable by matching `org_id`; writable only with `elevated=True` or via approval.
-     - `/users/<user_id>/<...>` — strictly private to `user_id`.
+     - `/tenants/<org_id>/users/<user_id>/<...>` — org-scoped private user namespace (generated via `Scope.user_path()`; enforced exclusively when `SecurityConfig.strict_org_user_isolation=True`).
+     - `/users/<user_id>/<...>` — private to `user_id` (single-org / personal mode).
      - `/agents/<agent_id>/<...>` — scoped to `agent_id`.
    - Every write atomically increments `version` and appends an immutable `FileRevision`, supporting `revisions()` and `rollback()`.
    - `patch()` supports exact single-span matching plus a typography- and whitespace-normalized fallback, rejecting ambiguous multi-occurrence edits.
@@ -36,15 +37,15 @@ This document details the internal design of `dream-mem`: virtual-filesystem nam
 
 ## 2. SQLite + FTS5 Schema Highlights
 
-The default `SQLiteBackend` uses Python's standard-library `sqlite3` in WAL mode with `foreign_keys=ON`, `busy_timeout=5000`, and an `RLock` protecting cross-thread access.
+The default `SQLiteBackend` uses Python's standard-library `sqlite3` in WAL mode with `foreign_keys=ON`, `busy_timeout=5000`, thread-local read-only WAL connections for concurrent lock-free reads, and a writer `RLock` serializing mutations.
 
-External-content FTS5 virtual tables (`episodes_fts`, `derived_fts`, `recipes_fts`) use the `unicode61` tokenizer and are kept synchronized via `AFTER INSERT`, `AFTER DELETE`, and `AFTER UPDATE` triggers.
+External-content FTS5 virtual tables (`episodes_fts`, `derived_fts`, `recipes_fts`) use the `porter unicode61` tokenizer (with automatic in-place rebuild for pre-v0.3 `unicode61` databases) and are kept synchronized via `AFTER INSERT`, `AFTER DELETE`, and `AFTER UPDATE` triggers.
 
-User queries pass through `_build_fts_queries()`, which extracts Unicode `\w+` tokens, removes English stopwords (falling back to all tokens if every word is a stopword), deduplicates up to 16 terms, quotes each term, and runs an **`AND`-first pass** (1.25x score boost) with automatic **`OR` fallback** to fill remaining result slots without duplicating targets or session lineages.
+User queries pass through `_build_fts_queries()`, which extracts Unicode `\w+` tokens, removes English stopwords (falling back to all tokens if every word is a stopword), deduplicates up to 16 terms, quotes each term, and runs an **`AND`-first pass** (1.25x score boost) with automatic **`OR` fallback** to fill remaining result slots without duplicating targets or session lineages. Derived hits include FTS5 `snippet()` body excerpts alongside summaries, and `layer="all"` normalizes scores per layer with a reserved derived-file quota (`ceil(limit/2)`) to prevent small-N BM25 burial.
 
-Both `search_episodes_fts` and `search_files_fts` accept optional UTC time bounds (`after`, `before`) parsed by `parse_time_bound()` (ISO dates/datetimes or relative windows like `30m`, `24h`, `7d`, `2w`). Episodic hits hydrate ±`context_window` neighboring events (default `1`) so recalled answers keep surrounding question/answer context.
+Both `search_episodes_fts` and `search_files_fts` accept optional UTC time bounds (`after`, `before`) parsed by `parse_time_bound()` (ISO dates/datetimes or relative windows like `30m`, `24h`, `7d`, `2w`). Episodic hits hydrate ±`context_window` neighboring events (default `1`) and expose `created_at`, `episode_id`, `session_id`, `matched_seq`, `match_mode`, `matched_terms`, and `missing_terms` through `search_memory` (paired with the `read_episode` tool for expanded verification).
 
-An optional `embeddings` table stores opt-in vectors for `derived` and `episodic` memory only. When an `Embedder` is configured, `DreamMem.search()` fuses lexical FTS5 results with strictly tenant-filtered cosine matches via Reciprocal Rank Fusion (`k=60`). Recipe lookup and routing never use vector similarity.
+An optional `embeddings` table stores opt-in vectors for `derived` files (including dreamed writes and `approve()` updates) and sliding overlapping 3-event timestamped `episodic` chunks. When an `Embedder` is configured, `DreamMem.search()` fuses lexical FTS5 results with strictly tenant-filtered cosine matches (`min_semantic_score=0.45`) via **weighted FTS-priority Reciprocal Rank Fusion** (`fts_rrf_weight=1.0`, `semantic_rrf_weight=0.55`, `k=60`). Recipe lookup and routing never use vector similarity.
 
 ## 3. Six-Stage Offline Dreaming Pipeline (`DreamEngine`)
 
@@ -52,9 +53,9 @@ Calling `mem.dream(scope=..., dry_run=...)` (or configuring `auto_dream_every_n_
 
 | Stage | LLM Required? | Responsibility |
 | --- | --- | --- |
-| **0. Deterministic Curator** | No | Marks inactive non-pinned files `stale` (`> stale_after_days`), archives long-inactive stale files and retires unused recipes (`> archive_after_days`), and flags active files exceeding `max_file_chars`. |
-| **1. Fact Extraction** | Yes | Groups undreamed episodes (with UTC timestamps for relative-date anchoring) by `(org_id, user_id)`, passes full active files up to `max_file_chars`, redacts secrets, and applies `append`, `patch`, or `upsert` operations. Global/org writes, deletes, and large overwrites triggering the shrink guard (`>50%` shrink on files `>=200` chars) stage in `pending_mutations`. |
-| **2. Recipe Distillation** | Yes | Selects **only** `trust_level="verified"` episodes, clusters them by sorted unique tool signature, and attaches matching `rejected`/error episodes as contrastive anti-patterns. Validates candidates against the concise prose contract and custom `RecipeVerifier`s. Refinements to already-`active` recipes are verified in memory and staged without demoting the live row. |
+| **0. Deterministic Curator** | No | Marks inactive non-pinned files `stale` (`> stale_after_days`), archives long-inactive stale files and retires unused recipes (`> archive_after_days`) while preserving `updated_at` and invalidating caches, and flags active files exceeding `max_file_chars`. |
+| **1. Fact Extraction** | Yes | Role-budgeted chunking preserves 100% of `user` turns verbatim while capping verbose `assistant` replies (`dream_max_assistant_chars=400`), drains undreamed pages safely, passes UTC timestamps and full active files up to `max_file_chars`, redacts secrets, and applies `append`, `patch`, or `upsert` operations. Failed episodes remain undreamed for retry. |
+| **2. Recipe Distillation** | Yes | Selects **only** `trust_level="verified"` episodes, clusters them by `(org_id, tool_signature)` so org-private traces never leak to global recipes, and attaches matching `rejected`/error episodes as contrastive anti-patterns. Refinements to already-`active` recipes are verified in memory and staged without demoting the live row. |
 | **3. Oversized File Splitting** | Yes | Splits flagged oversized files into 2–4 concise child files under the **exact same parent prefix**. Archives or stages the original file per governance policy. |
 | **4. Governance Accounting** | No | Tallies staged mutations and verification outcomes on `DreamReport`. |
 | **5. Index Rebuild & Checkpoint** | No | Rebuilds deterministic `memory.md` index files for touched scopes, marks scanned episodes `dreamed_at`, invalidates TTL caches, and persists `DreamReport` in `dream_runs`. |

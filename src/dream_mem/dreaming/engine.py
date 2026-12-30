@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import datetime
 from typing import Literal, cast
 
@@ -25,6 +27,7 @@ from dream_mem.exceptions import (
 )
 from dream_mem.llm.base import LLMClient, LLMMessage, parse_json_object
 from dream_mem.models import (
+    DerivedFile,
     DreamReport,
     Episode,
     FileKind,
@@ -81,6 +84,7 @@ class DreamEngine:
         llm: LLMClient | None = None,
         scanner: ThreatScanner | None = None,
         redactor: SecretRedactor | None = None,
+        on_file_written: Callable[[DerivedFile], None] | None = None,
     ) -> None:
         self._backend = backend
         self._vfs = vfs
@@ -89,6 +93,75 @@ class DreamEngine:
         self._llm = llm
         self._scanner = scanner or ThreatScanner()
         self._redactor = redactor or SecretRedactor()
+        self._on_file_written = on_file_written
+        self._run_lock = threading.Lock()
+
+    def _split_episode_role_budgeted(self, episode: Episode) -> list[str]:
+        """Preserve 100% of user turns verbatim while capping verbose assistant replies."""
+        max_assistant = self._config.dreaming.dream_max_assistant_chars
+        max_chunk = self._config.dreaming.dream_chunk_chars
+        ts = episode.created_at.strftime("%Y-%m-%d %H:%M UTC")
+        header = (
+            f"Episode {episode.id} [timestamp={ts}, source={episode.source}, "
+            f"status={episode.status}, trust={episode.trust_level}]"
+        )
+        blocks: list[str] = []
+        if episode.feedback_note:
+            blocks.append(f"  feedback: {self._redact(episode.feedback_note)}")
+        for ev in episode.events:
+            if ev.event_type == "tool_call" and ev.tool_name:
+                args = self._redact(json.dumps(ev.tool_args or {}, ensure_ascii=False))
+                blocks.append(f"  tool_call: {ev.tool_name}({args[:400]})")
+            elif ev.event_type == "tool_result":
+                tag = f"ERROR: {ev.error}" if ev.error else ev.content
+                blocks.append(
+                    f"  tool_result({ev.tool_name or 'tool'}): {self._redact(tag)[:400]}"
+                )
+            else:
+                text = self._redact(ev.content).strip()
+                if not text:
+                    continue
+                if ev.role == "user":
+                    if len(text) > max_chunk - 300:
+                        step = max(200, max_chunk - 500)
+                        for start in range(0, len(text), step):
+                            part = start // step + 1
+                            blocks.append(f"  user (part {part}): {text[start : start + step]}")
+                    else:
+                        blocks.append(f"  user: {text}")
+                else:
+                    if len(text) > max_assistant:
+                        head = int(max_assistant * 0.7)
+                        tail = max(0, max_assistant - head)
+                        text = text[:head].rstrip() + " ... " + text[-tail:].lstrip()
+                    blocks.append(f"  {ev.role}: {text}")
+
+        if not blocks:
+            return []
+
+        chunks: list[str] = []
+        cur: list[str] = []
+        cur_len = len(header) + 2
+        idx = 0
+        while idx < len(blocks):
+            blk = blocks[idx]
+            if cur and cur_len + len(blk) + 1 > max_chunk:
+                chunks.append(f"{header} [chunk {len(chunks) + 1}]\n" + "\n".join(cur))
+                overlap_blk = cur[-1]
+                cur = [overlap_blk] if len(overlap_blk) < max_chunk // 3 else []
+                cur_len = len(header) + 2 + sum(len(x) + 1 for x in cur)
+                continue
+            cur.append(blk)
+            cur_len += len(blk) + 1
+            idx += 1
+        if cur:
+            suffix = f" [chunk {len(chunks) + 1}]" if chunks else ""
+            chunks.append(f"{header}{suffix}\n" + "\n".join(cur))
+        return chunks
+
+    def _notify_file_written(self, file: DerivedFile) -> None:
+        if self._on_file_written is not None:
+            self._on_file_written(file)
 
     def _format_episode_for_llm(self, episode: Episode, *, max_chars: int = 3200) -> str:
         ts = episode.created_at.strftime("%Y-%m-%d %H:%M UTC")
@@ -134,266 +207,321 @@ class DreamEngine:
         *,
         dry_run: bool,
         touched_scopes: set[tuple[str | None, str | None]],
-    ) -> list[str]:
-        """Extract durable per-user facts/preferences from undreamed episodes."""
+    ) -> tuple[list[str], set[str]]:
+        """Extract durable per-user facts with D4 role-budgeted chunking and failure tracking."""
         assert self._llm is not None
         new_oversized: list[str] = []
+        failed_episode_ids: set[str] = set()
         grouped: dict[tuple[str | None, str | None], list[Episode]] = defaultdict(list)
         for ep in episodes:
             grouped[(ep.scope.org_id, ep.scope.user_id)].append(ep)
+
+        strict_iso = self._config.security.strict_org_user_isolation
+        batch_max = self._config.dreaming.dream_batch_max_chars
+        max_file = self._config.dreaming.max_file_chars
 
         for (org_id, user_id), group in grouped.items():
             if not user_id:
                 continue
             scope = Scope(org_id=org_id, user_id=user_id)
-            existing_files = self._backend.list_files(
-                prefixes=(f"/users/{user_id}/",),
-                status="active",
-            )
-            max_file = self._config.dreaming.max_file_chars
-            existing_blocks: list[str] = []
-            for f in existing_files:
-                if f.kind == "index":
-                    continue
-                if len(f.content) > max_file:
-                    body = f.content[:max_file] + "\n... [oversized file truncated]"
-                else:
-                    body = f.content
-                existing_blocks.append(f"### {f.path}\nSummary: {f.summary}\n{body}")
-            existing_text = "\n\n".join(existing_blocks) or "(none)"
-            episodes_text = "\n\n".join(self._format_episode_for_llm(ep) for ep in group)
-            user_prompt = (
-                f"USER_ID: {user_id}\n"
-                f"ORG_ID: {org_id or '(none)'}\n\n"
-                f"EXISTING USER MEMORY:\n{existing_text}\n\n"
-                f"NEW EPISODES:\n{episodes_text}"
-            )
-            try:
-                response = self._llm.complete(
-                    [
-                        LLMMessage(role="system", content=FACT_EXTRACTION_SYSTEM_PROMPT),
-                        LLMMessage(role="user", content=user_prompt),
-                    ],
-                    json_mode=True,
+            if strict_iso and org_id:
+                user_prefixes: tuple[str, ...] = (f"/tenants/{org_id}/users/{user_id}/",)
+                allowed_owner_ids = {f"{org_id}/{user_id}"}
+                path_hint = f"/tenants/{org_id}/users/{user_id}/"
+            elif org_id:
+                user_prefixes = (f"/tenants/{org_id}/users/{user_id}/", f"/users/{user_id}/")
+                allowed_owner_ids = {f"{org_id}/{user_id}", user_id}
+                path_hint = f"/users/{user_id}/"
+            else:
+                user_prefixes = (f"/users/{user_id}/",)
+                allowed_owner_ids = {user_id}
+                path_hint = f"/users/{user_id}/"
+
+            chunk_pairs: list[tuple[str, str]] = []
+            for ep in group:
+                for ch in self._split_episode_role_budgeted(ep):
+                    chunk_pairs.append((ep.id, ch))
+            if not chunk_pairs:
+                continue
+
+            batches: list[list[tuple[str, str]]] = []
+            cur_batch: list[tuple[str, str]] = []
+            cur_len = 0
+            for pair in chunk_pairs:
+                plen = len(pair[1])
+                if cur_batch and cur_len + plen > batch_max:
+                    batches.append(cur_batch)
+                    cur_batch = []
+                    cur_len = 0
+                cur_batch.append(pair)
+                cur_len += plen
+            if cur_batch:
+                batches.append(cur_batch)
+
+            for batch in batches:
+                batch_ep_ids = {eid for eid, _ in batch}
+                existing_files = self._backend.list_files(
+                    prefixes=user_prefixes,
+                    status="active",
                 )
-                report.prompt_tokens += response.prompt_tokens
-                report.completion_tokens += response.completion_tokens
-                payload = parse_json_object(response.content)
-            except LLMClientError as exc:
-                report.warnings.append(f"Stage 1 failed for user={user_id}: {exc}")
-                continue
-
-            ops = payload.get("operations")
-            if not isinstance(ops, list):
-                report.warnings.append(f"Stage 1 returned non-list operations for user={user_id}")
-                continue
-
-            for op in ops:
-                if not isinstance(op, dict):
-                    continue
-                action = str(op.get("action") or "upsert").strip().lower()
-                raw_path = str(op.get("path") or "").strip()
-                reason = str(op.get("reason") or "dream_fact_extraction").strip()
+                existing_blocks: list[str] = []
+                for f in existing_files:
+                    if f.kind == "index":
+                        continue
+                    if len(f.content) > max_file:
+                        body = f.content[:max_file] + "\n... [oversized file truncated]"
+                    else:
+                        body = f.content
+                    existing_blocks.append(f"### {f.path}\nSummary: {f.summary}\n{body}")
+                existing_text = "\n\n".join(existing_blocks) or "(none)"
+                episodes_text = "\n\n".join(ch for _, ch in batch)
+                user_prompt = (
+                    f"USER_ID: {user_id}\n"
+                    f"ORG_ID: {org_id or '(none)'}\n"
+                    f"USER_PATH_PREFIX: {path_hint}\n\n"
+                    f"EXISTING USER MEMORY:\n{existing_text}\n\n"
+                    f"NEW EPISODES:\n{episodes_text}"
+                )
                 try:
-                    norm_path = normalize_path(raw_path)
-                    tier, owner_id = classify_path(norm_path)
-                except InvalidPathError as exc:
-                    report.warnings.append(f"Stage 1 skipped invalid path {raw_path!r}: {exc}")
+                    response = self._llm.complete(
+                        [
+                            LLMMessage(role="system", content=FACT_EXTRACTION_SYSTEM_PROMPT),
+                            LLMMessage(role="user", content=user_prompt),
+                        ],
+                        json_mode=True,
+                    )
+                    report.prompt_tokens += response.prompt_tokens
+                    report.completion_tokens += response.completion_tokens
+                    payload = parse_json_object(response.content)
+                except LLMClientError as exc:
+                    report.warnings.append(f"Stage 1 failed for user={user_id}: {exc}")
+                    failed_episode_ids.update(batch_ep_ids)
                     continue
 
-                if action == "delete":
-                    needs_approval = (
-                        self._config.dreaming.require_approval_for_deletes
-                        or tier in {"global", "org"}
+                ops = payload.get("operations")
+                if not isinstance(ops, list):
+                    report.warnings.append(
+                        f"Stage 1 returned non-list operations for user={user_id}"
                     )
-                    if needs_approval:
+                    failed_episode_ids.update(batch_ep_ids)
+                    continue
+
+                for op in ops:
+                    if not isinstance(op, dict):
+                        continue
+                    action = str(op.get("action") or "upsert").strip().lower()
+                    raw_path = str(op.get("path") or "").strip()
+                    reason = str(op.get("reason") or "dream_fact_extraction").strip()
+                    try:
+                        norm_path = normalize_path(raw_path)
+                        tier, owner_id = classify_path(norm_path)
+                    except InvalidPathError as exc:
+                        report.warnings.append(
+                            f"Stage 1 skipped invalid path {raw_path!r}: {exc}"
+                        )
+                        continue
+
+                    if action == "delete":
+                        needs_approval = (
+                            self._config.dreaming.require_approval_for_deletes
+                            or tier in {"global", "org"}
+                        )
+                        if needs_approval:
+                            self._stage_mutation(
+                                report,
+                                PendingMutation(
+                                    action="delete_file",
+                                    target=norm_path,
+                                    scope_tier=tier,
+                                    owner_id=owner_id,
+                                    payload={"path": norm_path, "reason": reason},
+                                    reason=reason,
+                                    actor="dreamer",
+                                ),
+                                dry_run=dry_run,
+                            )
+                        elif not dry_run:
+                            self._vfs.delete(norm_path, scope, actor="dreamer", reason=reason)
+                        continue
+
+                    if action == "patch":
+                        old_text = str(op.get("old_text") or "")
+                        new_text = str(op.get("new_text") or "")
+                        summary_opt = (
+                            str(op.get("summary")).strip() if op.get("summary") else None
+                        )
+                        if tier in {"global", "org"}:
+                            report.warnings.append(
+                                f"Stage 1 skipped patch on privileged path {norm_path!r}"
+                            )
+                            continue
+                        if tier == "user" and owner_id not in allowed_owner_ids:
+                            report.warnings.append(
+                                f"Stage 1 blocked cross-user patch {norm_path!r} "
+                                f"from user={user_id}"
+                            )
+                            continue
+                        if dry_run:
+                            if self._config.security.enable_threat_scan and new_text:
+                                try:
+                                    self._scanner.assert_safe(new_text, scope="strict")
+                                except ThreatBlockedError as exc:
+                                    report.warnings.append(
+                                        f"Stage 1 dry-run blocked threat on {norm_path}: {exc}"
+                                    )
+                                    continue
+                            report.conflicts_resolved += 1
+                            report.facts_upserted += 1
+                            touched_scopes.add((org_id, user_id))
+                            continue
+                        try:
+                            saved = self._vfs.patch(
+                                norm_path,
+                                old_text,
+                                new_text,
+                                scope,
+                                summary=summary_opt,
+                                actor="dreamer",
+                                reason=reason,
+                            )
+                            self._notify_file_written(saved)
+                            report.conflicts_resolved += 1
+                            report.facts_upserted += 1
+                            touched_scopes.add((org_id, user_id))
+                            if len(saved.content) > max_file:
+                                new_oversized.append(saved.path)
+                        except (
+                            PatchError,
+                            FileNotFoundError,
+                            ThreatBlockedError,
+                            ScopeViolationError,
+                            InvalidPathError,
+                        ) as exc:
+                            report.warnings.append(
+                                f"Stage 1 patch failed on {norm_path!r}: {exc}"
+                            )
+                        continue
+
+                    content = str(op.get("content") or "").strip()
+                    if not content:
+                        continue
+                    summary = str(op.get("summary") or "").strip()
+                    title = str(op.get("title") or "").strip()
+                    raw_kind = str(op.get("kind") or "note").strip().lower()
+                    kind = cast(FileKind, raw_kind if raw_kind in _VALID_FILE_KINDS else "note")
+
+                    if tier in {"global", "org"}:
                         self._stage_mutation(
                             report,
                             PendingMutation(
-                                action="delete_file",
+                                action="update_global",
                                 target=norm_path,
                                 scope_tier=tier,
                                 owner_id=owner_id,
-                                payload={"path": norm_path, "reason": reason},
+                                payload={
+                                    "path": norm_path,
+                                    "title": title,
+                                    "summary": summary,
+                                    "content": content,
+                                    "kind": kind,
+                                    "reason": reason,
+                                },
                                 reason=reason,
                                 actor="dreamer",
                             ),
                             dry_run=dry_run,
                         )
-                    elif not dry_run:
-                        self._vfs.delete(norm_path, scope, actor="dreamer", reason=reason)
-                    continue
+                        continue
 
-                if action == "patch":
-                    old_text = str(op.get("old_text") or "")
-                    new_text = str(op.get("new_text") or "")
-                    summary_opt = str(op.get("summary")).strip() if op.get("summary") else None
-                    if tier in {"global", "org"}:
+                    if tier == "user" and owner_id not in allowed_owner_ids:
                         report.warnings.append(
-                            f"Stage 1 skipped patch on privileged path {norm_path!r}"
+                            f"Stage 1 blocked cross-user write {norm_path!r} from user={user_id}"
                         )
                         continue
-                    if tier == "user" and owner_id != user_id:
-                        report.warnings.append(
-                            f"Stage 1 blocked cross-user patch {norm_path!r} from user={user_id}"
+
+                    existing = self._backend.get_file(norm_path)
+                    is_active_existing = existing is not None and existing.status == "active"
+                    if action == "append" and is_active_existing and existing is not None:
+                        merged = _merge_append_content(existing.content, content)
+                        if merged == existing.content:
+                            continue
+                        content = merged
+                        summary = summary or existing.summary
+                        title = title or existing.title
+                        kind = existing.kind
+                    elif (
+                        action == "upsert"
+                        and is_active_existing
+                        and existing is not None
+                        and self._config.dreaming.require_approval_for_deletes
+                        and len(existing.content)
+                        >= self._config.dreaming.shrink_guard_min_chars
+                        and len(content)
+                        < len(existing.content) * self._config.dreaming.shrink_guard_ratio
+                    ):
+                        self._stage_mutation(
+                            report,
+                            PendingMutation(
+                                action="update_file",
+                                target=norm_path,
+                                scope_tier=tier,
+                                owner_id=owner_id,
+                                payload={
+                                    "path": norm_path,
+                                    "title": title or existing.title,
+                                    "summary": summary or existing.summary,
+                                    "content": content,
+                                    "kind": kind,
+                                    "reason": reason,
+                                    "previous_len": len(existing.content),
+                                    "new_len": len(content),
+                                },
+                                reason=(
+                                    f"Shrink guard triggered ({len(existing.content)} -> "
+                                    f"{len(content)} chars): {reason}"
+                                ),
+                                actor="dreamer",
+                            ),
+                            dry_run=dry_run,
                         )
                         continue
+
+                    if existing is not None:
+                        report.conflicts_resolved += 1
+
                     if dry_run:
-                        if self._config.security.enable_threat_scan and new_text:
+                        if self._config.security.enable_threat_scan:
                             try:
-                                self._scanner.assert_safe(new_text, scope="strict")
+                                self._scanner.assert_safe(content, scope="strict")
                             except ThreatBlockedError as exc:
                                 report.warnings.append(
                                     f"Stage 1 dry-run blocked threat on {norm_path}: {exc}"
                                 )
                                 continue
-                        report.conflicts_resolved += 1
                         report.facts_upserted += 1
                         touched_scopes.add((org_id, user_id))
                         continue
+
                     try:
-                        saved = self._vfs.patch(
+                        saved = self._vfs.write(
                             norm_path,
-                            old_text,
-                            new_text,
+                            content,
                             scope,
-                            summary=summary_opt,
+                            summary=summary,
+                            title=title,
+                            kind=kind,
                             actor="dreamer",
                             reason=reason,
                         )
-                        report.conflicts_resolved += 1
+                        self._notify_file_written(saved)
                         report.facts_upserted += 1
                         touched_scopes.add((org_id, user_id))
-                        if len(saved.content) > self._config.dreaming.max_file_chars:
+                        if len(saved.content) > max_file:
                             new_oversized.append(saved.path)
-                    except (
-                        PatchError,
-                        FileNotFoundError,
-                        ThreatBlockedError,
-                        ScopeViolationError,
-                        InvalidPathError,
-                    ) as exc:
-                        report.warnings.append(f"Stage 1 patch failed on {norm_path!r}: {exc}")
-                    continue
+                    except (ThreatBlockedError, ScopeViolationError, InvalidPathError) as exc:
+                        report.warnings.append(f"Stage 1 rejected write {norm_path!r}: {exc}")
 
-                content = str(op.get("content") or "").strip()
-                if not content:
-                    continue
-                summary = str(op.get("summary") or "").strip()
-                title = str(op.get("title") or "").strip()
-                raw_kind = str(op.get("kind") or "note").strip().lower()
-                kind = cast(FileKind, raw_kind if raw_kind in _VALID_FILE_KINDS else "note")
-
-                if tier in {"global", "org"}:
-                    self._stage_mutation(
-                        report,
-                        PendingMutation(
-                            action="update_global",
-                            target=norm_path,
-                            scope_tier=tier,
-                            owner_id=owner_id,
-                            payload={
-                                "path": norm_path,
-                                "title": title,
-                                "summary": summary,
-                                "content": content,
-                                "kind": kind,
-                                "reason": reason,
-                            },
-                            reason=reason,
-                            actor="dreamer",
-                        ),
-                        dry_run=dry_run,
-                    )
-                    continue
-
-                if tier == "user" and owner_id != user_id:
-                    report.warnings.append(
-                        f"Stage 1 blocked cross-user write {norm_path!r} from user={user_id}"
-                    )
-                    continue
-
-                existing = self._backend.get_file(norm_path)
-                is_active_existing = existing is not None and existing.status == "active"
-                if action == "append" and is_active_existing and existing is not None:
-                    merged = _merge_append_content(existing.content, content)
-                    if merged == existing.content:
-                        continue
-                    content = merged
-                    summary = summary or existing.summary
-                    title = title or existing.title
-                    kind = existing.kind
-                elif (
-                    action == "upsert"
-                    and is_active_existing
-                    and existing is not None
-                    and self._config.dreaming.require_approval_for_deletes
-                    and len(existing.content) >= self._config.dreaming.shrink_guard_min_chars
-                    and len(content)
-                    < len(existing.content) * self._config.dreaming.shrink_guard_ratio
-                ):
-                    self._stage_mutation(
-                        report,
-                        PendingMutation(
-                            action="update_file",
-                            target=norm_path,
-                            scope_tier=tier,
-                            owner_id=owner_id,
-                            payload={
-                                "path": norm_path,
-                                "title": title or existing.title,
-                                "summary": summary or existing.summary,
-                                "content": content,
-                                "kind": kind,
-                                "reason": reason,
-                                "previous_len": len(existing.content),
-                                "new_len": len(content),
-                            },
-                            reason=(
-                                f"Shrink guard triggered ({len(existing.content)} -> "
-                                f"{len(content)} chars): {reason}"
-                            ),
-                            actor="dreamer",
-                        ),
-                        dry_run=dry_run,
-                    )
-                    continue
-
-                if existing is not None:
-                    report.conflicts_resolved += 1
-
-                if dry_run:
-                    if self._config.security.enable_threat_scan:
-                        try:
-                            self._scanner.assert_safe(content, scope="strict")
-                        except ThreatBlockedError as exc:
-                            report.warnings.append(
-                                f"Stage 1 dry-run blocked threat on {norm_path}: {exc}"
-                            )
-                            continue
-                    report.facts_upserted += 1
-                    touched_scopes.add((org_id, user_id))
-                    continue
-
-                try:
-                    saved = self._vfs.write(
-                        norm_path,
-                        content,
-                        scope,
-                        summary=summary,
-                        title=title,
-                        kind=kind,
-                        actor="dreamer",
-                        reason=reason,
-                    )
-                    report.facts_upserted += 1
-                    touched_scopes.add((org_id, user_id))
-                    if len(saved.content) > self._config.dreaming.max_file_chars:
-                        new_oversized.append(saved.path)
-                except (ThreatBlockedError, ScopeViolationError, InvalidPathError) as exc:
-                    report.warnings.append(f"Stage 1 rejected write {norm_path!r}: {exc}")
-
-        return new_oversized
+        return new_oversized, failed_episode_ids
 
     def _run_stage2_recipes(
         self,
@@ -402,7 +530,7 @@ class DreamEngine:
         *,
         dry_run: bool,
     ) -> None:
-        """Distill verified trajectories (clustered by tool signature) into concise recipes."""
+        """Distill verified trajectories per org & tool signature into concise recipes."""
         assert self._llm is not None
         verified = [ep for ep in episodes if ep.trust_level == "verified"]
         min_eps = self._config.dreaming.min_episodes_for_recipe
@@ -411,32 +539,53 @@ class DreamEngine:
         contrastive = [
             ep for ep in episodes if ep.trust_level == "rejected" or ep.status == "error"
         ]
-        # Cluster verified episodes by tool signature; fall back to combined batch if none meet min.
-        by_sig: dict[tuple[str, ...], list[Episode]] = defaultdict(list)
+        # Never mix trajectories across orgs when distilling procedural recipes.
+        verified_by_org: dict[str | None, list[Episode]] = defaultdict(list)
         for ep in verified:
-            by_sig[_tool_signature(ep)].append(ep)
-        clusters: list[tuple[tuple[str, ...], list[Episode]]] = [
-            (sig, group) for sig, group in sorted(by_sig.items()) if len(group) >= min_eps
-        ]
+            verified_by_org[ep.scope.org_id].append(ep)
+
+        clusters: list[tuple[str | None, tuple[str, ...], list[Episode]]] = []
+        for org_id, org_eps in sorted(verified_by_org.items(), key=lambda p: p[0] or ""):
+            by_sig: dict[tuple[str, ...], list[Episode]] = defaultdict(list)
+            for ep in org_eps:
+                by_sig[_tool_signature(ep)].append(ep)
+            org_clusters = [
+                (org_id, sig, group)
+                for sig, group in sorted(by_sig.items())
+                if len(group) >= min_eps
+            ]
+            if not org_clusters and len(org_eps) >= min_eps:
+                org_clusters = [(org_id, ("__mixed__",), org_eps)]
+            clusters.extend(org_clusters)
+
         if not clusters:
-            clusters = [(("__mixed__",), verified)]
+            return
 
-        existing_active = self._backend.list_recipes(status="active")
-        existing_summary = "\n".join(
-            f"- {r.slug}: {r.scope_line}" for r in existing_active
-        ) or "(none)"
+        for cluster_org, sig, cluster_eps in clusters:
+            inferred_tier: Literal["global", "org"] = (
+                "org" if cluster_org is not None else "global"
+            )
+            inferred_owner = cluster_org if cluster_org is not None else "global"
+            existing_active = self._backend.list_recipes(
+                scope_tiers=(inferred_tier,),
+                owner_ids=(inferred_owner,),
+                status="active",
+            )
+            existing_summary = "\n".join(
+                f"- {r.slug}: {r.scope_line}" for r in existing_active
+            ) or "(none)"
 
-        for sig, cluster_eps in clusters:
+            org_contrastive = [ep for ep in contrastive if ep.scope.org_id == cluster_org]
             sig_tools = set(sig) - {"__no_tools__", "__mixed__"}
             if sig_tools:
                 matched_contrastive = [
-                    ep for ep in contrastive if set(_tool_signature(ep)) & sig_tools
+                    ep for ep in org_contrastive if set(_tool_signature(ep)) & sig_tools
                 ]
-                cluster_contrastive = matched_contrastive[:10] if matched_contrastive else (
-                    contrastive[:10]
+                cluster_contrastive = (
+                    matched_contrastive[:10] if matched_contrastive else org_contrastive[:10]
                 )
             else:
-                cluster_contrastive = contrastive[:10]
+                cluster_contrastive = org_contrastive[:10]
 
             verified_text = "\n\n".join(self._format_episode_for_llm(ep) for ep in cluster_eps)
             contrastive_text = "\n\n".join(
@@ -479,8 +628,8 @@ class DreamEngine:
                     ] or [ep.id for ep in cluster_eps[:3]]
                     recipe = Recipe(
                         slug=str(item.get("slug") or "").strip().lower(),
-                        scope_tier="global",
-                        owner_id="global",
+                        scope_tier=inferred_tier,
+                        owner_id=inferred_owner,
                         scope_line=str(item.get("scope_line") or "").strip(),
                         prose_body=str(item.get("prose_body") or "").strip(),
                         required_tools=[
@@ -531,7 +680,11 @@ class DreamEngine:
                         if self._config.dreaming.auto_approve_verified_recipes:
                             self._recipes.apply_and_activate(clean_cand)
                             report.recipes_activated += 1
-                            existing_active = self._backend.list_recipes(status="active")
+                            existing_active = self._backend.list_recipes(
+                                scope_tiers=(inferred_tier,),
+                                owner_ids=(inferred_owner,),
+                                status="active",
+                            )
                             continue
                     else:
                         report.warnings.append(
@@ -579,7 +732,11 @@ class DreamEngine:
                             owner_id=verified_recipe.owner_id,
                         )
                         report.recipes_activated += 1
-                        existing_active = self._backend.list_recipes(status="active")
+                        existing_active = self._backend.list_recipes(
+                            scope_tiers=(inferred_tier,),
+                            owner_ids=(inferred_owner,),
+                            status="active",
+                        )
                         continue
                 else:
                     report.warnings.append(
@@ -679,7 +836,7 @@ class DreamEngine:
                 kind = cast(FileKind, raw_kind if raw_kind in _VALID_FILE_KINDS else existing.kind)
                 if not dry_run:
                     try:
-                        self._vfs.write(
+                        saved = self._vfs.write(
                             norm_child,
                             child_content,
                             scope,
@@ -690,6 +847,7 @@ class DreamEngine:
                             reason=f"split_from:{path}",
                             elevated=elevated,
                         )
+                        self._notify_file_written(saved)
                         written_children += 1
                     except DreamMemError as exc:
                         report.warnings.append(f"Stage 3 rejected child {norm_child!r}: {exc}")
@@ -730,76 +888,101 @@ class DreamEngine:
         dry_run: bool = False,
         now: datetime | None = None,
     ) -> DreamReport:
-        """Execute all 6 dreaming stages and return a structured DreamReport."""
-        report = DreamReport(dry_run=dry_run, started_at=now or utc_now())
-        touched_scopes: set[tuple[str | None, str | None]] = set()
+        """Execute all 6 dreaming stages safely (serialized via dream mutex)."""
+        with self._run_lock:
+            report = DreamReport(dry_run=dry_run, started_at=now or utc_now())
+            touched_scopes: set[tuple[str | None, str | None]] = set()
 
-        # Stage 0: Deterministic zero-LLM maintenance curator.
-        maint = run_deterministic_maintenance(
-            self._backend,
-            self._config.dreaming,
-            now=now,
-            dry_run=dry_run,
-        )
-        report.files_marked_stale = maint.files_marked_stale
-        report.files_archived = maint.files_archived
-        report.recipes_retired = maint.recipes_retired
-        oversized_paths = list(maint.oversized_paths)
+            # Stage 0: Deterministic zero-LLM maintenance curator.
+            maint = run_deterministic_maintenance(
+                self._backend,
+                self._config.dreaming,
+                now=now,
+                dry_run=dry_run,
+            )
+            report.files_marked_stale = maint.files_marked_stale
+            report.files_archived = maint.files_archived
+            report.recipes_retired = maint.recipes_retired
+            if not dry_run and (
+                maint.files_marked_stale or maint.files_archived or maint.recipes_retired
+            ):
+                self._vfs._cache.invalidate_prefix("index:")
+                self._recipes._cache.invalidate_prefix("recipes:")
+            oversized_paths = list(maint.oversized_paths)
 
-        # Load undreamed episodes bounded by batch_size.
-        episodes = self._backend.list_episodes(
-            scope=scope,
-            undreamed_only=True,
-            limit=self._config.dreaming.batch_size,
-        )
-        report.episodes_scanned = len(episodes)
-
-        if self._llm is None:
-            if episodes:
-                report.warnings.append(
-                    "No LLMClient configured; skipped LLM Stages 1-3 "
-                    f"({len(episodes)} undreamed episodes retained for next run)."
+            if self._llm is None:
+                episodes = self._backend.list_episodes(
+                    scope=scope,
+                    undreamed_only=True,
+                    limit=self._config.dreaming.batch_size,
                 )
-        else:
-            # Stage 1: Episodic fact extraction.
-            if episodes:
-                new_oversized = self._run_stage1_facts(
-                    episodes,
-                    report,
-                    dry_run=dry_run,
-                    touched_scopes=touched_scopes,
-                )
-                oversized_paths.extend(new_oversized)
+                report.episodes_scanned = len(episodes)
+                if episodes:
+                    report.warnings.append(
+                        "No LLMClient configured; skipped LLM Stages 1-3 "
+                        f"({len(episodes)} undreamed episodes retained for next run)."
+                    )
+            else:
+                # Drain undreamed episodes across pages, never marking failed episodes dreamed.
+                seen_ids: set[str] = set()
+                max_pages = 1 if dry_run else 25
+                for _page in range(max_pages):
+                    episodes = self._backend.list_episodes(
+                        scope=scope,
+                        undreamed_only=True,
+                        limit=self._config.dreaming.batch_size,
+                    )
+                    if not episodes:
+                        break
+                    fresh = [ep for ep in episodes if ep.id not in seen_ids]
+                    if not fresh:
+                        break
+                    seen_ids.update(ep.id for ep in fresh)
+                    report.episodes_scanned += len(fresh)
 
-                # Stage 2: High-trust trajectory -> Arm-C draft recipes.
-                self._run_stage2_recipes(episodes, report, dry_run=dry_run)
+                    new_oversized, failed_ids = self._run_stage1_facts(
+                        fresh,
+                        report,
+                        dry_run=dry_run,
+                        touched_scopes=touched_scopes,
+                    )
+                    oversized_paths.extend(new_oversized)
 
-            # Stage 3: Split oversized derived files.
-            if oversized_paths:
-                self._run_stage3_split_oversized(
-                    oversized_paths,
-                    report,
-                    dry_run=dry_run,
-                    touched_scopes=touched_scopes,
-                )
+                    self._run_stage2_recipes(fresh, report, dry_run=dry_run)
 
-            # Mark episodes dreamed only when LLM stages executed and not dry_run.
-            if not dry_run and episodes:
-                self._backend.mark_episodes_dreamed([ep.id for ep in episodes], utc_now())
+                    if not dry_run:
+                        succeeded = [ep.id for ep in fresh if ep.id not in failed_ids]
+                        if succeeded:
+                            self._backend.mark_episodes_dreamed(succeeded, utc_now())
+                        if not succeeded:
+                            break
+                    if len(fresh) < self._config.dreaming.batch_size:
+                        break
 
-        # Stage 4: Governance accounting (already recorded on report.mutations_staged).
-        # Stage 5: Regenerate deterministic memory.md indexes and persist audit report.
-        if not dry_run:
-            if not touched_scopes and scope is not None:
-                touched_scopes.add((scope.org_id, scope.user_id))
-            if not touched_scopes:
-                touched_scopes.add((None, None))
-            for org_id, user_id in sorted(touched_scopes, key=lambda p: (p[0] or "", p[1] or "")):
-                rebuilt = self._vfs.rebuild_index(Scope(org_id=org_id, user_id=user_id))
-                if rebuilt is not None:
-                    report.indexes_rebuilt += 1
+                # Stage 3: Split oversized derived files.
+                if oversized_paths:
+                    self._run_stage3_split_oversized(
+                        oversized_paths,
+                        report,
+                        dry_run=dry_run,
+                        touched_scopes=touched_scopes,
+                    )
 
-        report.finished_at = utc_now()
-        if not dry_run:
-            self._backend.record_dream_run(report)
-        return report
+            # Stage 4: Governance accounting (already recorded on report.mutations_staged).
+            # Stage 5: Regenerate deterministic memory.md indexes and persist audit report.
+            if not dry_run:
+                if not touched_scopes and scope is not None:
+                    touched_scopes.add((scope.org_id, scope.user_id))
+                if not touched_scopes:
+                    touched_scopes.add((None, None))
+                for org_id, user_id in sorted(
+                    touched_scopes, key=lambda p: (p[0] or "", p[1] or "")
+                ):
+                    rebuilt = self._vfs.rebuild_index(Scope(org_id=org_id, user_id=user_id))
+                    if rebuilt is not None:
+                        report.indexes_rebuilt += 1
+
+            report.finished_at = utc_now()
+            if not dry_run:
+                self._backend.record_dream_run(report)
+            return report

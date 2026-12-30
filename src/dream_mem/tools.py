@@ -105,6 +105,37 @@ def get_tool_schemas(
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "read_episode",
+                "description": (
+                    "Read additional neighboring turns around a matched event in an episode "
+                    "to verify full context, timestamps, and speaker attribution."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "episode_id": {
+                            "type": "string",
+                            "description": "Episode ID returned by search_memory.",
+                        },
+                        "around_seq": {
+                            "type": "integer",
+                            "description": "Optional matched event sequence number to center on.",
+                        },
+                        "window": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 12,
+                            "default": 4,
+                            "description": "Number of neighboring events on each side.",
+                        },
+                    },
+                    "required": ["episode_id"],
+                },
+            },
+        },
     ]
 
     if include_recipes:
@@ -283,17 +314,79 @@ class ToolDispatcher:
                     before=str(raw_before) if raw_before is not None else None,
                     context_window=context_window,
                 )
+                hits_out: list[dict[str, Any]] = []
+                scan_enabled = self._mem.config.security.enable_threat_scan
+                for h in hits:
+                    snippet = h.snippet
+                    threat_redacted = False
+                    if scan_enabled and h.layer == "episodic" and snippet:
+                        match = self._mem.scanner.scan(snippet, scope="context")
+                        if match is not None:
+                            snippet = (
+                                f"[REDACTED POTENTIAL PROMPT INJECTION: {match.pattern_id}]"
+                            )
+                            threat_redacted = True
+                    entry: dict[str, Any] = {
+                        "layer": h.layer,
+                        "target": h.target,
+                        "title": h.title,
+                        "snippet": snippet,
+                        "score": round(h.score, 4),
+                    }
+                    for meta_key in (
+                        "created_at",
+                        "updated_at",
+                        "episode_id",
+                        "session_id",
+                        "matched_seq",
+                        "match_mode",
+                        "matched_terms",
+                        "missing_terms",
+                        "cosine",
+                    ):
+                        if meta_key in h.metadata and h.metadata[meta_key] is not None:
+                            entry[meta_key] = h.metadata[meta_key]
+                    if threat_redacted:
+                        entry["threat_redacted"] = True
+                    hits_out.append(entry)
+                return _json_ok(hits=hits_out)
+
+            if name == "read_episode":
+                ep_id = str(parsed.get("episode_id") or "")
+                raw_around = parsed.get("around_seq")
+                raw_window = parsed.get("window", 4)
+                window = max(1, min(12, int(raw_window)))
+                events = self._mem.read_episode_window(
+                    ep_id,
+                    scope=scope,
+                    around_seq=int(raw_around) if raw_around is not None else None,
+                    window=window,
+                )
+                ep = self._mem.get_episode(ep_id)
+                scan_enabled = self._mem.config.security.enable_threat_scan
+                out_events: list[dict[str, Any]] = []
+                for ev in events:
+                    content = ev.content
+                    redacted = False
+                    if scan_enabled and content:
+                        match = self._mem.scanner.scan(content, scope="context")
+                        if match is not None:
+                            content = (
+                                f"[REDACTED POTENTIAL PROMPT INJECTION: {match.pattern_id}]"
+                            )
+                            redacted = True
+                    ev_entry: dict[str, Any] = {
+                        "seq": ev.seq,
+                        "role": ev.role,
+                        "content": content,
+                    }
+                    if redacted:
+                        ev_entry["threat_redacted"] = True
+                    out_events.append(ev_entry)
                 return _json_ok(
-                    hits=[
-                        {
-                            "layer": h.layer,
-                            "target": h.target,
-                            "title": h.title,
-                            "snippet": h.snippet,
-                            "score": round(h.score, 4),
-                        }
-                        for h in hits
-                    ]
+                    episode_id=ep_id,
+                    created_at=ep.created_at.isoformat() if ep is not None else None,
+                    events=out_events,
                 )
 
             if name == "add_memory":

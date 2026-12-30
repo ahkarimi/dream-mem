@@ -48,6 +48,7 @@ def run_deterministic_maintenance(
                     file.model_copy(update={"status": "archived"}),
                     actor="curator",
                     reason=f"inactive > {config.archive_after_days}d",
+                    preserve_updated_at=True,
                 )
         elif file.status == "active" and last_active <= stale_cutoff:
             result.files_marked_stale += 1
@@ -56,6 +57,7 @@ def run_deterministic_maintenance(
                     file.model_copy(update={"status": "stale"}),
                     actor="curator",
                     reason=f"inactive > {config.stale_after_days}d",
+                    preserve_updated_at=True,
                 )
 
     for recipe in backend.list_recipes(status="active"):

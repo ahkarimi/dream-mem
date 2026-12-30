@@ -61,25 +61,44 @@ class Scope(BaseModel):
             )
         return value
 
-    def readable_prefixes(self) -> tuple[str, ...]:
+    def readable_prefixes(self, *, strict_org_user_isolation: bool = False) -> tuple[str, ...]:
         """Return all virtual-filesystem path prefixes visible to this scope."""
         prefixes: list[str] = ["/global/"]
         if self.org_id:
             prefixes.append(f"/orgs/{self.org_id}/")
-        if self.user_id:
+        if self.org_id and self.user_id:
+            prefixes.append(f"/tenants/{self.org_id}/users/{self.user_id}/")
+        if self.user_id and not (strict_org_user_isolation and self.org_id):
             prefixes.append(f"/users/{self.user_id}/")
         if self.agent_id:
             prefixes.append(f"/agents/{self.agent_id}/")
         return tuple(prefixes)
 
-    def writable_prefixes(self) -> tuple[str, ...]:
+    def writable_prefixes(self, *, strict_org_user_isolation: bool = False) -> tuple[str, ...]:
         """Return virtual-filesystem prefixes an unprivileged online agent may write."""
         prefixes: list[str] = []
-        if self.user_id:
+        if self.org_id and self.user_id:
+            prefixes.append(f"/tenants/{self.org_id}/users/{self.user_id}/")
+        if self.user_id and not (strict_org_user_isolation and self.org_id):
             prefixes.append(f"/users/{self.user_id}/")
         if self.agent_id:
             prefixes.append(f"/agents/{self.agent_id}/")
         return tuple(prefixes)
+
+    def user_prefix(self) -> str:
+        """Return the canonical user prefix, tenant-scoped when org_id is set."""
+        if self.user_id is None:
+            raise ValueError("Scope.user_id must be set to build a user path prefix")
+        if self.org_id:
+            return f"/tenants/{self.org_id}/users/{self.user_id}/"
+        return f"/users/{self.user_id}/"
+
+    def user_path(self, filename: str) -> str:
+        """Build a canonical virtual-filesystem path under this scope's user prefix."""
+        clean = filename.lstrip("/")
+        if not clean:
+            raise ValueError("filename must be non-empty")
+        return f"{self.user_prefix()}{clean}"
 
     def cache_key(self) -> str:
         """Stable key uniquely identifying tenant visibility (excluding session_id)."""

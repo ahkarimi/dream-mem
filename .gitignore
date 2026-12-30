@@ -18,6 +18,8 @@ build/
 *.db-wal
 *.db-shm
 .dream-mem/
+.cache/
+benchmarks/data/
 
 # Environment & secrets
 .env

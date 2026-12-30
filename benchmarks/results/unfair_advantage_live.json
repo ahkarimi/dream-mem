@@ -1,0 +1,130 @@
+{
+  "suite": "unfair_advantage",
+  "dataset": "ops_sandbox_v1",
+  "dream_mem_version": "0.3.0",
+  "agent_model": "DeepSeek-V4.1-Flash",
+  "judge_model": "",
+  "embed_model": "microsoft/harrier-oss-v1-27b",
+  "timestamp_utc": "2026-12-29T14:51:18.067872+00:00",
+  "seed": 42,
+  "arms": [
+    {
+      "arm": "no_memory",
+      "total": 24,
+      "passed": 22,
+      "accuracy_pct": 91.7,
+      "mean_prompt_tokens": 1153.7,
+      "mean_completion_tokens": 142.9,
+      "mean_total_tokens": 1296.6,
+      "tokens_per_passed": 1414.5,
+      "mean_rounds": 1.58,
+      "distinct_system_hashes": 1,
+      "category_accuracy": {
+        "trap": {
+          "total": 12,
+          "passed": 12,
+          "accuracy_pct": 100.0
+        },
+        "workflow": {
+          "total": 12,
+          "passed": 10,
+          "accuracy_pct": 83.3
+        }
+      },
+      "extra": {
+        "misroute_far_pct": 0.0,
+        "total_tool_errors": 1
+      }
+    },
+    {
+      "arm": "vector_push",
+      "total": 24,
+      "passed": 22,
+      "accuracy_pct": 91.7,
+      "mean_prompt_tokens": 1526.0,
+      "mean_completion_tokens": 183.0,
+      "mean_total_tokens": 1709.0,
+      "tokens_per_passed": 1864.3,
+      "mean_rounds": 1.88,
+      "distinct_system_hashes": 1,
+      "category_accuracy": {
+        "trap": {
+          "total": 12,
+          "passed": 12,
+          "accuracy_pct": 100.0
+        },
+        "workflow": {
+          "total": 12,
+          "passed": 10,
+          "accuracy_pct": 83.3
+        }
+      },
+      "extra": {
+        "misroute_far_pct": 100.0,
+        "total_tool_errors": 2
+      }
+    },
+    {
+      "arm": "heavy_json_push",
+      "total": 24,
+      "passed": 21,
+      "accuracy_pct": 87.5,
+      "mean_prompt_tokens": 1662.5,
+      "mean_completion_tokens": 161.9,
+      "mean_total_tokens": 1824.5,
+      "tokens_per_passed": 2085.1,
+      "mean_rounds": 1.67,
+      "distinct_system_hashes": 1,
+      "category_accuracy": {
+        "trap": {
+          "total": 12,
+          "passed": 12,
+          "accuracy_pct": 100.0
+        },
+        "workflow": {
+          "total": 12,
+          "passed": 9,
+          "accuracy_pct": 75.0
+        }
+      },
+      "extra": {
+        "misroute_far_pct": 100.0,
+        "total_tool_errors": 1
+      }
+    },
+    {
+      "arm": "dream_mem_lazy_pull",
+      "total": 24,
+      "passed": 22,
+      "accuracy_pct": 91.7,
+      "mean_prompt_tokens": 1875.2,
+      "mean_completion_tokens": 135.8,
+      "mean_total_tokens": 2011.0,
+      "tokens_per_passed": 2193.8,
+      "mean_rounds": 1.79,
+      "distinct_system_hashes": 1,
+      "category_accuracy": {
+        "trap": {
+          "total": 12,
+          "passed": 12,
+          "accuracy_pct": 100.0
+        },
+        "workflow": {
+          "total": 12,
+          "passed": 10,
+          "accuracy_pct": 83.3
+        }
+      },
+      "extra": {
+        "misroute_far_pct": 0.0,
+        "total_tool_errors": 1
+      }
+    }
+  ],
+  "sections": {
+    "procedural_shootout_meta": {
+      "tasks_per_arm": 24
+    }
+  },
+  "notes": []
+}

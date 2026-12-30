@@ -80,6 +80,7 @@ class StorageBackend(Protocol):
         *,
         actor: str = "agent",
         reason: str = "write",
+        preserve_updated_at: bool = False,
     ) -> DerivedFile:
         """Insert or update a derived file, bumping version and recording a revision."""
         ...

@@ -61,6 +61,12 @@ def classify_path(path: str) -> tuple[MemoryTier, str]:
         if len(parts) < 2:
             raise InvalidPathError(f"Global path must include a filename: {norm!r}")
         return "global", "global"
+    if root == "tenants":
+        if len(parts) < 5 or parts[2] != "users":
+            raise InvalidPathError(
+                f"Tenant user path must be /tenants/<org_id>/users/<user_id>/<file>: {norm!r}"
+            )
+        return "user", f"{parts[1]}/{parts[3]}"
     if root == "orgs":
         if len(parts) < 3:
             raise InvalidPathError(f"Org path must be /orgs/<org_id>/<file>: {norm!r}")
@@ -74,7 +80,8 @@ def classify_path(path: str) -> tuple[MemoryTier, str]:
             raise InvalidPathError(f"Agent path must be /agents/<agent_id>/<file>: {norm!r}")
         return "agent", parts[1]
     raise InvalidPathError(
-        f"Path must start with /global/, /orgs/<id>/, /users/<id>/, or /agents/<id>/: {norm!r}"
+        "Path must start with /global/, /orgs/<id>/, /tenants/<org>/users/<id>/, "
+        f"/users/<id>/, or /agents/<id>/: {norm!r}"
     )
 
 
@@ -154,7 +161,10 @@ class VirtualFS:
         """Return True when *scope* is permitted to read *path*."""
         norm = normalize_path(path)
         classify_path(norm)
-        return any(norm.startswith(prefix) for prefix in scope.readable_prefixes())
+        prefixes = scope.readable_prefixes(
+            strict_org_user_isolation=self._security.strict_org_user_isolation
+        )
+        return any(norm.startswith(prefix) for prefix in prefixes)
 
     def can_write(self, path: str, scope: Scope, *, elevated: bool = False) -> bool:
         """Return True when *scope* (with optional *elevated* privilege) may write *path*."""
@@ -166,9 +176,17 @@ class VirtualFS:
             if tier == "org":
                 return scope.org_id is None or scope.org_id == owner_id
             if tier == "user":
+                if "/" in owner_id:
+                    org_owner, user_owner = owner_id.split("/", 1)
+                    org_ok = scope.org_id is None or scope.org_id == org_owner
+                    user_ok = scope.user_id is None or scope.user_id == user_owner
+                    return org_ok and user_ok
                 return scope.user_id is None or scope.user_id == owner_id
             return scope.agent_id is None or scope.agent_id == owner_id
-        return any(norm.startswith(prefix) for prefix in scope.writable_prefixes())
+        prefixes = scope.writable_prefixes(
+            strict_org_user_isolation=self._security.strict_org_user_isolation
+        )
+        return any(norm.startswith(prefix) for prefix in prefixes)
 
     def _assert_read(self, path: str, scope: Scope) -> str:
         norm = normalize_path(path)
@@ -197,11 +215,18 @@ class VirtualFS:
             self._scanner.assert_safe(cleaned, scope="strict")
         return cleaned
 
-    def read(self, path: str, scope: Scope, *, record_access: bool = True) -> DerivedFile:
-        """Fetch an active or existing derived file, enforcing read ACL and bounds."""
+    def read(
+        self,
+        path: str,
+        scope: Scope,
+        *,
+        record_access: bool = True,
+        include_archived: bool = False,
+    ) -> DerivedFile:
+        """Fetch an active derived file (or archived when include_archived=True)."""
         norm = self._assert_read(path, scope)
         file = self._backend.get_file(norm)
-        if file is None:
+        if file is None or (file.status == "archived" and not include_archived):
             raise FileNotFoundError(f"Derived memory file not found: {norm}")
         if self._security.enable_threat_scan:
             self._scanner.assert_safe(file.content, scope="context")
@@ -320,33 +345,68 @@ class VirtualFS:
         return restored
 
     def render_memory_index(self, scope: Scope, *, use_cache: bool = True) -> str:
-        """Render a deterministic, timestamp-free memory.md map for *scope*."""
+        """Render a deterministic, bounded, timestamp-free memory.md map for *scope*."""
         cache_key = f"index:{scope.cache_key()}"
         if use_cache:
             cached = self._cache.get(cache_key)
             if cached is not None:
                 return cached
-        files = self._backend.list_files(prefixes=scope.readable_prefixes(), status="active")
+        prefixes = scope.readable_prefixes(
+            strict_org_user_isolation=self._security.strict_org_user_isolation
+        )
+        files = self._backend.list_files(prefixes=prefixes, status="active")
         grouped: dict[MemoryTier, list[DerivedFile]] = defaultdict(list)
+        total_entries = 0
         for file in files:
             if file.kind == "index":
                 continue
             grouped[file.scope_tier].append(file)
+            total_entries += 1
         if not grouped:
             return ""
-        lines: list[str] = ["MEMORY INDEX (call fetch_memory(path) to read any entry):"]
+        header = (
+            "MEMORY INDEX (summary of distilled notes — call fetch_memory(path) to read a "
+            "file, or search_memory(query) if a file doesn't answer the question or before "
+            "stating information is absent):"
+        )
+        footer = "END MEMORY INDEX"
+        budget = self._security.menu_max_chars
+        lines: list[str] = [header]
+        # Reserve space for footer and optional overflow hint line.
+        used = len(header) + len(footer) + 64
+        shown = 0
+        truncated = False
         for tier, label in _TIER_LABELS:
-            entries = sorted(grouped.get(tier, []), key=lambda f: f.path)
+            entries = sorted(
+                grouped.get(tier, []), key=lambda f: (not f.pinned, f.path)
+            )
             if not entries:
                 continue
-            lines.append(f"## {label}")
+            tier_header = f"## {label}"
+            added_header = False
             for entry in entries:
                 desc = entry.summary or entry.title or "(no summary)"
                 desc = " ".join(desc.split())
                 if len(desc) > 120:
                     desc = desc[:117].rstrip() + "..."
-                lines.append(f"- {entry.path} — {desc}")
-        lines.append("END MEMORY INDEX")
+                line = f"- {entry.path} — {desc}"
+                extra_cost = len(line) + 1 + (0 if added_header else len(tier_header) + 1)
+                if used + extra_cost > budget:
+                    truncated = True
+                    break
+                if not added_header:
+                    lines.append(tier_header)
+                    used += len(tier_header) + 1
+                    added_header = True
+                lines.append(line)
+                used += len(line) + 1
+                shown += 1
+            if truncated:
+                break
+        if truncated:
+            remaining = max(1, total_entries - shown)
+            lines.append(f"- ... ({remaining} more files; call search_memory)")
+        lines.append(footer)
         rendered = "\n".join(lines)
         if use_cache:
             self._cache.set(cache_key, rendered)
@@ -358,7 +418,10 @@ class VirtualFS:
         if not rendered:
             return None
         if scope.user_id:
-            target = f"/users/{scope.user_id}/memory.md"
+            if self._security.strict_org_user_isolation and scope.org_id:
+                target = scope.user_path("memory.md")
+            else:
+                target = f"/users/{scope.user_id}/memory.md"
         elif scope.org_id:
             target = f"/orgs/{scope.org_id}/memory.md"
         else:
