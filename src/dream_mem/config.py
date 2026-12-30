@@ -43,6 +43,8 @@ class EmbeddingConfig(BaseModel):
     semantic_rrf_weight: float = Field(default=0.55, ge=0.0)
     episodic_chunk_events: int = Field(default=3, ge=1, le=20)
     episodic_chunk_stride: int = Field(default=2, ge=1, le=20)
+    query_cache_max_size: int = Field(default=512, ge=0)
+    query_cache_ttl_seconds: float = Field(default=300.0, ge=0.0)
     extra_body: dict[str, Any] | None = None
     min_request_interval_seconds: float = Field(default=0.0, ge=0.0)
 
@@ -67,6 +69,7 @@ class DreamingConfig(BaseModel):
     dream_max_assistant_chars: int = Field(default=400, ge=100)
     dream_chunk_chars: int = Field(default=7500, ge=1000)
     dream_batch_max_chars: int = Field(default=9000, ge=1000)
+    dream_existing_memory_max_chars: int = Field(default=16_000, ge=1_000)
 
 
 class SecurityConfig(BaseModel):

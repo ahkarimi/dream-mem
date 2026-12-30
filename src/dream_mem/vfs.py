@@ -85,6 +85,20 @@ def classify_path(path: str) -> tuple[MemoryTier, str]:
     )
 
 
+def scope_for_owner(scope_tier: MemoryTier, owner_id: str) -> Scope:
+    """Build a canonical Scope for a classified ``(scope_tier, owner_id)`` pair."""
+    if scope_tier == "global":
+        return Scope()
+    if scope_tier == "org":
+        return Scope(org_id=owner_id)
+    if scope_tier == "agent":
+        return Scope(agent_id=owner_id)
+    if "/" in owner_id:
+        org_id, user_id = owner_id.split("/", 1)
+        return Scope(org_id=org_id, user_id=user_id)
+    return Scope(user_id=owner_id)
+
+
 def _normalize_for_match(text: str) -> str:
     return " ".join(text.replace("\\n", " ").translate(_MATCH_FOLD).split())
 

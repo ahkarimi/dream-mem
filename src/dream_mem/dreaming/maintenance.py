@@ -50,6 +50,7 @@ def run_deterministic_maintenance(
                     reason=f"inactive > {config.archive_after_days}d",
                     preserve_updated_at=True,
                 )
+                backend.delete_embedding("derived", file.path)
         elif file.status == "active" and last_active <= stale_cutoff:
             result.files_marked_stale += 1
             if not dry_run:

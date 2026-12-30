@@ -66,7 +66,7 @@ from dream_mem.storage.base import StorageBackend
 from dream_mem.storage.cache import TTLCache
 from dream_mem.storage.sqlite import SQLiteBackend, parse_time_bound
 from dream_mem.tools import ToolDispatcher, get_tool_schemas
-from dream_mem.vfs import VirtualFS, classify_path, normalize_path
+from dream_mem.vfs import VirtualFS, classify_path, normalize_path, scope_for_owner
 
 logger = logging.getLogger(__name__)
 _VALID_FILE_KINDS: frozenset[str] = frozenset({"index", "note", "profile", "rule", "skill"})
@@ -133,18 +133,48 @@ def _parse_chunk_target(target: str) -> tuple[str, int | None, int | None]:
         return ep_id, None, None
 
 
-def _episode_visible_to_scope(episode: Episode, scope: Scope) -> bool:
-    org_ok = (
-        episode.scope.org_id is None or episode.scope.org_id == scope.org_id
-        if scope.org_id is not None
-        else episode.scope.org_id is None
-    )
+def _episode_visible_to_scope(
+    episode: Episode,
+    scope: Scope,
+    *,
+    strict_org_user_isolation: bool = False,
+) -> bool:
+    if scope.org_id is not None:
+        org_ok = (
+            episode.scope.org_id == scope.org_id
+            if strict_org_user_isolation
+            else (episode.scope.org_id is None or episode.scope.org_id == scope.org_id)
+        )
+    else:
+        org_ok = episode.scope.org_id is None
     user_ok = (
         episode.scope.user_id is None or episode.scope.user_id == scope.user_id
         if scope.user_id is not None
         else episode.scope.user_id is None
     )
     return org_ok and user_ok
+
+
+def _allowed_derived_owner_scopes(scope: Scope, *, strict_iso: bool) -> tuple[str, ...]:
+    keys: list[str] = ["global:global"]
+    if scope.org_id:
+        keys.append(f"org:{scope.org_id}")
+    if scope.org_id and scope.user_id:
+        keys.append(f"user:{scope.org_id}/{scope.user_id}")
+    if scope.user_id and not (strict_iso and scope.org_id):
+        keys.append(f"user:{scope.user_id}")
+    if scope.agent_id:
+        keys.append(f"agent:{scope.agent_id}")
+    return tuple(keys)
+
+
+def _allowed_episodic_owner_scopes(scope: Scope, *, strict_iso: bool) -> tuple[str, ...]:
+    if scope.org_id is not None:
+        org_vals: tuple[str, ...] = (scope.org_id,) if strict_iso else ("", scope.org_id)
+    else:
+        org_vals = ("",)
+    user_vals: tuple[str, ...] = ("", scope.user_id) if scope.user_id is not None else ("",)
+    return tuple(f"org={o}|user={u}" for o in org_vals for u in user_vals)
 
 
 def _episode_surface_text(episode: Episode, max_chars: int) -> str:
@@ -243,6 +273,20 @@ class DreamMem:
         self._recipe_cache: TTLCache[str, list[Recipe]] = TTLCache(
             ttl_seconds=self.config.storage.cache_ttl_seconds,
             max_size=self.config.storage.cache_max_size,
+        )
+        q_ttl = (
+            self.config.embedder.query_cache_ttl_seconds
+            if self.config.embedder is not None
+            else 300.0
+        )
+        q_max = (
+            self.config.embedder.query_cache_max_size
+            if self.config.embedder is not None
+            else 512
+        )
+        self._query_embed_cache: TTLCache[str, list[float]] = TTLCache(
+            ttl_seconds=q_ttl,
+            max_size=q_max,
         )
         self.vfs = VirtualFS(
             self.backend,
@@ -608,7 +652,11 @@ class DreamMem:
         episode = self.backend.get_episode(episode_id)
         if episode is None:
             raise FileNotFoundError(f"Episode not found: {episode_id}")
-        if not _episode_visible_to_scope(episode, scope):
+        if not _episode_visible_to_scope(
+            episode,
+            scope,
+            strict_org_user_isolation=self.config.security.strict_org_user_isolation,
+        ):
             raise ScopeViolationError(f"Scope is not allowed to read episode {episode_id!r}")
         if around_seq is None:
             return list(episode.events)
@@ -800,10 +848,12 @@ class DreamMem:
         actor: str = "admin",
         reason: str = "rollback",
     ) -> DerivedFile:
-        """Restore *path* to an earlier revision version."""
-        return self.vfs.rollback(
+        """Restore *path* to an earlier revision version and refresh its embedding."""
+        restored = self.vfs.rollback(
             path, version, scope, actor=actor, reason=reason, elevated=elevated
         )
+        self._index_derived_file(restored)
+        return restored
 
     def _semantic_search(
         self,
@@ -817,14 +867,18 @@ class DreamMem:
     ) -> list[SearchHit]:
         if self.embedder is None or layer == "recipe":
             return []
-        try:
-            q_vecs = self.embedder.embed([query])
-        except LLMClientError as exc:
-            logger.warning("Optional semantic search skipped: %s", exc)
-            return []
-        if not q_vecs or not q_vecs[0]:
-            return []
-        q_vec = q_vecs[0]
+        cache_key = " ".join(query.split())
+        q_vec = self._query_embed_cache.get(cache_key)
+        if q_vec is None:
+            try:
+                q_vecs = self.embedder.embed([query])
+            except LLMClientError as exc:
+                logger.warning("Optional semantic search skipped: %s", exc)
+                return []
+            if not q_vecs or not q_vecs[0]:
+                return []
+            q_vec = q_vecs[0]
+            self._query_embed_cache.set(cache_key, q_vec)
         min_score = (
             self.config.embedder.min_semantic_score if self.config.embedder is not None else 0.45
         )
@@ -834,7 +888,10 @@ class DreamMem:
 
         if layer in {"all", "derived"}:
             prefixes = scope.readable_prefixes(strict_org_user_isolation=strict_iso)
-            for target, _owner_scope, vec in self.backend.list_embeddings("derived"):
+            derived_scopes = _allowed_derived_owner_scopes(scope, strict_iso=strict_iso)
+            for target, _owner_scope, vec in self.backend.list_embeddings(
+                "derived", owner_scopes=derived_scopes
+            ):
                 if not any(target.startswith(p) for p in prefixes):
                     continue
                 sim = cosine_similarity(q_vec, vec)
@@ -869,24 +926,36 @@ class DreamMem:
                 )
 
         if layer in {"all", "episodic"}:
+            episodic_scopes = _allowed_episodic_owner_scopes(scope, strict_iso=strict_iso)
+            scored_ep: list[tuple[float, str]] = []
+            for target, _owner_scope, vec in self.backend.list_embeddings(
+                "episodic", owner_scopes=episodic_scopes
+            ):
+                sim = cosine_similarity(q_vec, vec)
+                if sim >= min_score:
+                    scored_ep.append((sim, target))
+            scored_ep.sort(key=lambda item: item[0], reverse=True)
+
+            max_hydrate = max(limit * 4, 24)
             ep_cache: dict[str, Episode | None] = {}
             seen_ep_targets: set[tuple[str, int | None]] = set()
-            for target, _owner_scope, vec in self.backend.list_embeddings("episodic"):
-                sim = cosine_similarity(q_vec, vec)
-                if sim < min_score:
-                    continue
+            for sim, target in scored_ep:
+                if len(seen_ep_targets) >= max_hydrate:
+                    break
                 ep_id, seq_start, seq_end = _parse_chunk_target(target)
+                dedup_key = (ep_id, seq_start)
+                if dedup_key in seen_ep_targets:
+                    continue
                 if ep_id not in ep_cache:
                     ep_cache[ep_id] = self.backend.get_episode(ep_id)
                 ep = ep_cache[ep_id]
-                if ep is None or not _episode_visible_to_scope(ep, scope):
+                if ep is None or not _episode_visible_to_scope(
+                    ep, scope, strict_org_user_isolation=strict_iso
+                ):
                     continue
                 if after_dt is not None and ep.created_at < after_dt:
                     continue
                 if before_dt is not None and ep.created_at >= before_dt:
-                    continue
-                dedup_key = (ep.id, seq_start)
-                if dedup_key in seen_ep_targets:
                     continue
                 seen_ep_targets.add(dedup_key)
                 if seq_start is not None and seq_end is not None:
@@ -1013,6 +1082,7 @@ class DreamMem:
                 after=after_dt,
                 before=before_dt,
                 context_window=context_window,
+                strict_org_user_isolation=strict_iso,
             )
 
         if layer == "all":
@@ -1188,11 +1258,7 @@ class DreamMem:
             tier, owner_id = classify_path(norm)
             raw_kind = str(mutation.payload.get("kind") or "note")
             kind = cast(FileKind, raw_kind if raw_kind in _VALID_FILE_KINDS else "note")
-            admin_scope = Scope(
-                org_id=owner_id if tier == "org" else None,
-                user_id=owner_id if tier == "user" else None,
-                agent_id=owner_id if tier == "agent" else None,
-            )
+            admin_scope = scope_for_owner(tier, owner_id)
             saved = self.vfs.write(
                 norm,
                 str(mutation.payload.get("content") or ""),
@@ -1213,7 +1279,7 @@ class DreamMem:
                 raise InvalidPathError(f"Expected global/org path, got {norm!r}")
             raw_kind = str(mutation.payload.get("kind") or "note")
             kind = cast(FileKind, raw_kind if raw_kind in _VALID_FILE_KINDS else "note")
-            admin_scope = Scope(org_id=owner_id if tier == "org" else None)
+            admin_scope = scope_for_owner(tier, owner_id)
             saved = self.vfs.write(
                 norm,
                 str(mutation.payload.get("content") or ""),

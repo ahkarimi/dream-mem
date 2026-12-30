@@ -64,6 +64,7 @@ class StorageBackend(Protocol):
         after: datetime | None = None,
         before: datetime | None = None,
         context_window: int = 1,
+        strict_org_user_isolation: bool = False,
     ) -> list[SearchHit]:
         """Full-text search episodic traces with scope isolation and lineage dedup."""
         ...
@@ -204,6 +205,8 @@ class StorageBackend(Protocol):
     def list_embeddings(
         self,
         layer: Literal["derived", "episodic"],
+        *,
+        owner_scopes: tuple[str, ...] | None = None,
     ) -> list[tuple[str, str, list[float]]]:
         """Return ``(target, owner_scope, vector)`` tuples for *layer*."""
         ...

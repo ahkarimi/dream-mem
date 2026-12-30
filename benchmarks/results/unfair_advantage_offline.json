@@ -5,7 +5,7 @@
   "agent_model": "",
   "judge_model": "",
   "embed_model": "",
-  "timestamp_utc": "2026-12-29T14:46:40.236005+00:00",
+  "timestamp_utc": "2026-12-30T09:38:23.681515+00:00",
   "seed": 42,
   "arms": [],
   "sections": {
@@ -54,19 +54,19 @@
       "turn1_context_chars": 7702,
       "turn1_context_approx_tokens": 1925,
       "load_recipe_cached": {
-        "p50_ms": 1.072,
-        "p95_ms": 7.143,
-        "p99_ms": 7.932
+        "p50_ms": 1.128,
+        "p95_ms": 1.344,
+        "p99_ms": 1.921
       },
       "build_turn_context_cached": {
-        "p50_ms": 0.242,
-        "p95_ms": 0.344,
-        "p99_ms": 0.418
+        "p50_ms": 0.209,
+        "p95_ms": 0.255,
+        "p99_ms": 0.361
       },
       "fts5_search_hydrated": {
-        "p50_ms": 3.282,
-        "p95_ms": 4.699,
-        "p99_ms": 5.575
+        "p50_ms": 2.898,
+        "p95_ms": 3.172,
+        "p99_ms": 3.648
       }
     }
   },

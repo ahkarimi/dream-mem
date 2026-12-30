@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import struct
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -130,6 +131,8 @@ CREATE INDEX IF NOT EXISTS idx_episodes_dreamed ON episodes(dreamed_at);
 CREATE INDEX IF NOT EXISTS idx_episodes_tenant ON episodes(org_id, user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_episodes_trust ON episodes(trust_level, dreamed_at);
 CREATE INDEX IF NOT EXISTS idx_episodes_session ON episodes(session_id);
+CREATE INDEX IF NOT EXISTS idx_episodes_parent_session
+    ON episodes(parent_session_id) WHERE parent_session_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS episode_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -308,11 +311,13 @@ CREATE TABLE IF NOT EXISTS embeddings (
     target TEXT NOT NULL,
     owner_scope TEXT NOT NULL,
     content_hash TEXT NOT NULL,
-    vector_json TEXT NOT NULL,
+    vector_json TEXT NOT NULL DEFAULT '',
+    vector_blob BLOB,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (layer, target)
 );
 CREATE INDEX IF NOT EXISTS idx_embeddings_layer ON embeddings(layer);
+CREATE INDEX IF NOT EXISTS idx_embeddings_layer_owner ON embeddings(layer, owner_scope);
 """
 
 
@@ -364,6 +369,21 @@ def parse_time_bound(
 
 def _content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _pack_vector_f32(vector: list[float]) -> bytes:
+    if not vector:
+        return b""
+    return struct.pack(f"<{len(vector)}f", *vector)
+
+
+def _unpack_vector_f32(blob: bytes | memoryview) -> list[float]:
+    raw = bytes(blob)
+    if not raw:
+        return []
+    if len(raw) % 4 != 0:
+        raise StorageError(f"Corrupt float32 embedding BLOB length: {len(raw)}")
+    return list(struct.unpack(f"<{len(raw) // 4}f", raw))
 
 
 def _extract_query_terms(query: str) -> list[str]:
@@ -532,7 +552,32 @@ class SQLiteBackend:
             self._conn.execute("PRAGMA busy_timeout=5000;")
             self._conn.executescript(_SCHEMA_SQL)
             self._migrate_fts_to_porter()
+            self._migrate_embeddings_to_blob()
             self._conn.commit()
+
+    def _migrate_embeddings_to_blob(self) -> None:
+        """Upgrade legacy JSON-text embeddings to compact little-endian float32 BLOBs."""
+        cols = {
+            str(r["name"])
+            for r in self._conn.execute("PRAGMA table_info(embeddings)").fetchall()
+        }
+        if "vector_blob" not in cols:
+            self._conn.execute("ALTER TABLE embeddings ADD COLUMN vector_blob BLOB;")
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_embeddings_layer_owner "
+            "ON embeddings(layer, owner_scope);"
+        )
+        legacy_rows = self._conn.execute(
+            "SELECT layer, target, vector_json FROM embeddings "
+            "WHERE vector_blob IS NULL AND vector_json != ''"
+        ).fetchall()
+        for row in legacy_rows:
+            vec = [float(v) for v in json.loads(row["vector_json"])]
+            self._conn.execute(
+                "UPDATE embeddings SET vector_blob = ?, vector_json = '' "
+                "WHERE layer = ? AND target = ?",
+                (_pack_vector_f32(vec), row["layer"], row["target"]),
+            )
 
     def _migrate_fts_to_porter(self) -> None:
         """Upgrade pre-v0.3 unicode61 FTS5 virtual tables to porter unicode61 in place."""
@@ -827,6 +872,7 @@ class SQLiteBackend:
         after: datetime | None = None,
         before: datetime | None = None,
         context_window: int = 1,
+        strict_org_user_isolation: bool = False,
     ) -> list[SearchHit]:
         and_query, or_query = _build_fts_queries(query)
         terms = _extract_query_terms(query)
@@ -836,7 +882,10 @@ class SQLiteBackend:
         base_params: list[Any] = []
         # Strict tenant isolation: never surface another user's or org's episodes.
         if scope.org_id is not None:
-            base_clauses.append("(e.org_id IS NULL OR e.org_id = ?)")
+            if strict_org_user_isolation:
+                base_clauses.append("e.org_id = ?")
+            else:
+                base_clauses.append("(e.org_id IS NULL OR e.org_id = ?)")
             base_params.append(scope.org_id)
         else:
             base_clauses.append("e.org_id IS NULL")
@@ -880,16 +929,45 @@ class SQLiteBackend:
         passes.append(("or_fallback", or_query, 1.0))
 
         best_by_lineage: dict[str, tuple[float, str, sqlite3.Row]] = {}
+        parent_map: dict[str, str] = {}
         with self._reader() as conn:
-            parent_rows = conn.execute(
-                "SELECT DISTINCT session_id, parent_session_id FROM episodes "
-                "WHERE session_id IS NOT NULL AND parent_session_id IS NOT NULL"
-            ).fetchall()
-            parent_map: dict[str, str] = {
-                r["session_id"]: r["parent_session_id"] for r in parent_rows
-            }
+            pass_rows: list[tuple[str, float, list[sqlite3.Row]]] = []
+            pending_parents: set[str] = set()
             for mode_name, fts_expr, boost in passes:
                 rows = conn.execute(sql, [fts_expr, *base_params, scan_limit]).fetchall()
+                pass_rows.append((mode_name, boost, rows))
+                for row in rows:
+                    sid = row["session_id"]
+                    psid = row["parent_session_id"]
+                    if sid and psid:
+                        parent_map[sid] = psid
+                        if psid not in parent_map:
+                            pending_parents.add(psid)
+                distinct_sids = {r["session_id"] or r["episode_id"] for r in rows}
+                if len(distinct_sids) >= limit and not pending_parents:
+                    break
+
+            # Resolve ancestor session links lazily only for matched rows that have parents.
+            for _hop in range(8):
+                if not pending_parents:
+                    break
+                to_fetch = sorted(pending_parents)
+                pending_parents.clear()
+                placeholders = ", ".join("?" for _ in to_fetch)
+                anc_rows = conn.execute(
+                    f"SELECT DISTINCT session_id, parent_session_id FROM episodes "
+                    f"WHERE session_id IN ({placeholders}) AND parent_session_id IS NOT NULL",
+                    to_fetch,
+                ).fetchall()
+                for ar in anc_rows:
+                    asid = ar["session_id"]
+                    apsid = ar["parent_session_id"]
+                    if asid and apsid and asid not in parent_map:
+                        parent_map[asid] = apsid
+                        if apsid not in parent_map:
+                            pending_parents.add(apsid)
+
+            for mode_name, boost, rows in pass_rows:
                 for row in rows:
                     score = _bm25_to_score(row["rank"]) * boost
                     if row["source"] in _DEMOTED_SOURCES:
@@ -1474,20 +1552,22 @@ class SQLiteBackend:
         vector: list[float],
     ) -> None:
         now_iso = _to_iso(utc_now())
+        blob = _pack_vector_f32(vector)
         with self._lock:
             self._ensure_open()
             self._conn.execute(
                 """
-                INSERT INTO embeddings (layer, target, owner_scope, content_hash, vector_json,
-                                        updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO embeddings (layer, target, owner_scope, content_hash,
+                                        vector_json, vector_blob, updated_at)
+                VALUES (?, ?, ?, ?, '', ?, ?)
                 ON CONFLICT(layer, target) DO UPDATE SET
                     owner_scope = excluded.owner_scope,
                     content_hash = excluded.content_hash,
-                    vector_json = excluded.vector_json,
+                    vector_json = '',
+                    vector_blob = excluded.vector_blob,
                     updated_at = excluded.updated_at
                 """,
-                (layer, target, owner_scope, content_hash, json.dumps(vector), now_iso),
+                (layer, target, owner_scope, content_hash, blob, now_iso),
             )
             self._conn.commit()
 
@@ -1507,16 +1587,36 @@ class SQLiteBackend:
     def list_embeddings(
         self,
         layer: Literal["derived", "episodic"],
+        *,
+        owner_scopes: tuple[str, ...] | None = None,
     ) -> list[tuple[str, str, list[float]]]:
         with self._reader() as conn:
-            rows = conn.execute(
-                "SELECT target, owner_scope, vector_json FROM embeddings WHERE layer = ?",
-                (layer,),
-            ).fetchall()
-        return [
-            (r["target"], r["owner_scope"], [float(v) for v in json.loads(r["vector_json"])])
-            for r in rows
-        ]
+            if owner_scopes is not None:
+                if not owner_scopes:
+                    return []
+                placeholders = ", ".join("?" for _ in owner_scopes)
+                rows = conn.execute(
+                    f"SELECT target, owner_scope, vector_blob, vector_json FROM embeddings "
+                    f"WHERE layer = ? AND owner_scope IN ({placeholders})",
+                    [layer, *owner_scopes],
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT target, owner_scope, vector_blob, vector_json FROM embeddings "
+                    "WHERE layer = ?",
+                    (layer,),
+                ).fetchall()
+        out: list[tuple[str, str, list[float]]] = []
+        for r in rows:
+            blob = r["vector_blob"]
+            if blob is not None and len(blob) > 0:
+                vec = _unpack_vector_f32(blob)
+            elif r["vector_json"]:
+                vec = [float(v) for v in json.loads(r["vector_json"])]
+            else:
+                vec = []
+            out.append((r["target"], r["owner_scope"], vec))
+        return out
 
     # --- Governance & audit ---
 

@@ -40,7 +40,7 @@ from dream_mem.recipes import RecipeManager
 from dream_mem.security.redactor import SecretRedactor
 from dream_mem.security.threats import ThreatScanner
 from dream_mem.storage.base import StorageBackend
-from dream_mem.vfs import VirtualFS, classify_path, normalize_path
+from dream_mem.vfs import VirtualFS, classify_path, normalize_path, scope_for_owner
 
 _VALID_FILE_KINDS: frozenset[str] = frozenset({"note", "profile", "rule", "skill"})
 
@@ -219,6 +219,7 @@ class DreamEngine:
         strict_iso = self._config.security.strict_org_user_isolation
         batch_max = self._config.dreaming.dream_batch_max_chars
         max_file = self._config.dreaming.max_file_chars
+        existing_budget = self._config.dreaming.dream_existing_memory_max_chars
 
         for (org_id, user_id), group in grouped.items():
             if not user_id:
@@ -260,19 +261,40 @@ class DreamEngine:
 
             for batch in batches:
                 batch_ep_ids = {eid for eid, _ in batch}
-                existing_files = self._backend.list_files(
-                    prefixes=user_prefixes,
-                    status="active",
+                existing_files = [
+                    f
+                    for f in self._backend.list_files(prefixes=user_prefixes, status="active")
+                    if f.kind != "index"
+                ]
+                existing_files.sort(
+                    key=lambda f: (not f.pinned, -f.updated_at.timestamp(), f.path)
                 )
                 existing_blocks: list[str] = []
+                overflow_lines: list[str] = []
+                used_existing = 0
+                overflow_budget = max(500, existing_budget // 5)
+                full_budget = max(500, existing_budget - overflow_budget)
+                used_overflow = 0
                 for f in existing_files:
-                    if f.kind == "index":
-                        continue
                     if len(f.content) > max_file:
                         body = f.content[:max_file] + "\n... [oversized file truncated]"
                     else:
                         body = f.content
-                    existing_blocks.append(f"### {f.path}\nSummary: {f.summary}\n{body}")
+                    block = f"### {f.path}\nSummary: {f.summary}\n{body}"
+                    if used_existing + len(block) <= full_budget or not existing_blocks:
+                        if used_existing + len(block) <= existing_budget or not existing_blocks:
+                            existing_blocks.append(block)
+                            used_existing += len(block) + 2
+                            continue
+                    hint = f"- {f.path} — {(f.summary or f.title).strip()[:120]}"
+                    if used_overflow + len(hint) <= overflow_budget:
+                        overflow_lines.append(hint)
+                        used_overflow += len(hint) + 1
+                if overflow_lines:
+                    existing_blocks.append(
+                        "### Other existing files (titles/summaries only):\n"
+                        + "\n".join(overflow_lines)
+                    )
                 existing_text = "\n\n".join(existing_blocks) or "(none)"
                 episodes_text = "\n\n".join(ch for _, ch in batch)
                 user_prompt = (
@@ -806,11 +828,7 @@ class DreamEngine:
             if not isinstance(child_specs, list) or not child_specs:
                 continue
 
-            scope = Scope(
-                org_id=existing.owner_id if existing.scope_tier == "org" else None,
-                user_id=existing.owner_id if existing.scope_tier == "user" else None,
-                agent_id=existing.owner_id if existing.scope_tier == "agent" else None,
-            )
+            scope = scope_for_owner(existing.scope_tier, existing.owner_id)
             elevated = existing.scope_tier in {"global", "org"}
             written_children = 0
             for child in child_specs:
@@ -856,12 +874,7 @@ class DreamEngine:
 
             if written_children > 0:
                 report.files_split += 1
-                if existing.scope_tier == "user":
-                    touched_scopes.add((None, existing.owner_id))
-                elif existing.scope_tier == "org":
-                    touched_scopes.add((existing.owner_id, None))
-                else:
-                    touched_scopes.add((None, None))
+                touched_scopes.add((scope.org_id, scope.user_id))
 
                 if payload.get("archive_original", True):
                     if self._config.dreaming.require_approval_for_deletes or elevated:
