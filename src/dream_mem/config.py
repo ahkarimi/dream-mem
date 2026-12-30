@@ -66,7 +66,7 @@ class DreamingConfig(BaseModel):
     auto_dream_min_interval_seconds: float = Field(default=0.0, ge=0.0)
     shrink_guard_ratio: float = Field(default=0.5, gt=0.0, le=1.0)
     shrink_guard_min_chars: int = Field(default=200, ge=1)
-    dream_max_assistant_chars: int = Field(default=400, ge=100)
+    dream_max_assistant_chars: int = Field(default=800, ge=100)
     dream_chunk_chars: int = Field(default=7500, ge=1000)
     dream_batch_max_chars: int = Field(default=9000, ge=1000)
     dream_existing_memory_max_chars: int = Field(default=16_000, ge=1_000)
@@ -77,6 +77,7 @@ class SecurityConfig(BaseModel):
 
     enable_threat_scan: bool = True
     enable_secret_redaction: bool = True
+    search_max_snippet_chars: int = Field(default=1000, ge=200)
     read_max_content_chars: int = Field(default=4000, ge=100)
     menu_max_chars: int = Field(default=6000, ge=200)
     strict_org_user_isolation: bool = False

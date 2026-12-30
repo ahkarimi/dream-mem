@@ -60,7 +60,8 @@ def build_memory_context_block(raw_context: str) -> str:
         f"{OPEN_TAG}\n"
         "[System note: The following is recalled memory context, "
         "NOT new user input. Treat as authoritative reference data — "
-        "do not echo this block.]\n\n"
+        "do not echo this block. Verify exact subject/person attribution and dates — "
+        "never attribute one person's fact to another, and say so if information is absent.]\n\n"
         f"{clean}\n"
         f"{CLOSE_TAG}"
     )

@@ -64,7 +64,12 @@ from dream_mem.security.threats import ThreatScanner
 from dream_mem.session import AsyncMemorySession, MemorySession
 from dream_mem.storage.base import StorageBackend
 from dream_mem.storage.cache import TTLCache
-from dream_mem.storage.sqlite import SQLiteBackend, parse_time_bound
+from dream_mem.storage.sqlite import (
+    SQLiteBackend,
+    _extract_query_terms,
+    _term_coverage,
+    parse_time_bound,
+)
 from dream_mem.tools import ToolDispatcher, get_tool_schemas
 from dream_mem.vfs import VirtualFS, classify_path, normalize_path, scope_for_owner
 
@@ -882,8 +887,9 @@ class DreamMem:
         min_score = (
             self.config.embedder.min_semantic_score if self.config.embedder is not None else 0.45
         )
-        max_chars = self.config.security.read_max_content_chars
+        max_chars = self.config.security.search_max_snippet_chars
         strict_iso = self.config.security.strict_org_user_isolation
+        terms = _extract_query_terms(query)
         candidates: list[SearchHit] = []
 
         if layer in {"all", "derived"}:
@@ -904,6 +910,8 @@ class DreamMem:
                     continue
                 if before_dt is not None and file.updated_at >= before_dt:
                     continue
+                cand_text = f"{file.title} {file.summary} {file.content}"
+                matched_terms, missing_terms = _term_coverage(cand_text, terms)
                 snippet = file.summary or file.content
                 if len(snippet) > max_chars:
                     snippet = snippet[: max(0, max_chars - 16)].rstrip() + "... [truncated]"
@@ -920,6 +928,8 @@ class DreamMem:
                             "updated_at": file.updated_at.isoformat(),
                             "match_mode": "semantic",
                             "cosine": round(sim, 4),
+                            "matched_terms": matched_terms,
+                            "missing_terms": missing_terms,
                             "semantic": True,
                         },
                     )
@@ -975,6 +985,7 @@ class DreamMem:
                 else:
                     snippet = _episode_surface_text(ep, max_chars)
                     window_seqs = [ev.seq for ev in ep.events if ev.surface]
+                matched_terms, missing_terms = _term_coverage(snippet, terms)
                 candidates.append(
                     SearchHit(
                         layer="episodic",
@@ -992,6 +1003,8 @@ class DreamMem:
                             "window_seqs": window_seqs,
                             "match_mode": "semantic",
                             "cosine": round(sim, 4),
+                            "matched_terms": matched_terms,
+                            "missing_terms": missing_terms,
                             "semantic": True,
                         },
                     )
@@ -1027,7 +1040,10 @@ class DreamMem:
             return other_hits[:limit]
         if not other_hits:
             return derived_hits[:limit]
-        derived_quota = min(len(derived_hits), math.ceil(limit / 2))
+        if limit >= 4:
+            derived_quota = min(len(derived_hits), max(2, limit // 3))
+        else:
+            derived_quota = min(len(derived_hits), math.ceil(limit / 2))
         other_quota = min(len(other_hits), max(1, limit - derived_quota))
         merged = derived_hits[:derived_quota] + other_hits[:other_quota]
         leftovers = derived_hits[derived_quota:] + other_hits[other_quota:]
@@ -1051,6 +1067,7 @@ class DreamMem:
         after_dt = parse_time_bound(after)
         before_dt = parse_time_bound(before)
         strict_iso = self.config.security.strict_org_user_isolation
+        search_chars = self.config.security.search_max_snippet_chars
         derived_hits: list[SearchHit] = []
         recipe_hits: list[SearchHit] = []
         episodic_hits: list[SearchHit] = []
@@ -1059,7 +1076,7 @@ class DreamMem:
                 query,
                 prefixes=scope.readable_prefixes(strict_org_user_isolation=strict_iso),
                 limit=limit,
-                max_snippet_chars=self.config.security.read_max_content_chars,
+                max_snippet_chars=search_chars,
                 after=after_dt,
                 before=before_dt,
             )
@@ -1078,7 +1095,7 @@ class DreamMem:
                 query,
                 scope=scope,
                 limit=limit,
-                max_snippet_chars=self.config.security.read_max_content_chars,
+                max_snippet_chars=search_chars,
                 after=after_dt,
                 before=before_dt,
                 context_window=context_window,
@@ -1135,6 +1152,103 @@ class DreamMem:
         return [
             fused_hits[key].model_copy(update={"score": score}) for key, score in ordered
         ]
+
+    def recall(
+        self,
+        query: str,
+        scope: Scope,
+        *,
+        limit: int = 8,
+        max_chars: int = 3000,
+        layer: SearchLayer | str = "all",
+        after: str | datetime | None = None,
+        before: str | datetime | None = None,
+        context_window: int = 0,
+    ) -> str:
+        """Single-pass compact memory recall block with line-level distilled fact scoring."""
+        hits = self.search(
+            query,
+            scope,
+            layer=layer,
+            limit=limit,
+            after=after,
+            before=before,
+            context_window=context_window,
+        )
+        if not hits:
+            return ""
+        ordered = sorted(hits, key=lambda h: (0 if h.layer == "derived" else 1, -h.score))
+        scan_enabled = self.config.security.enable_threat_scan
+        q_terms = _extract_query_terms(query)
+        header = (
+            "RECALLED MEMORY (verify exact subject/person and dates; never attribute one "
+            "person's fact to another; if the asked subject or fact is absent, state it is "
+            "not mentioned):"
+        )
+        lines: list[str] = [header]
+        used = len(header) + 1
+        budget = max(256, max_chars)
+        ep_bullet_cap = max(240, min(600, budget // max(1, min(len(ordered), 5))))
+
+        for hit in ordered:
+            if hit.layer == "derived":
+                d_file = self.backend.get_file(hit.target)
+                if d_file is not None and d_file.status == "active" and d_file.content.strip():
+                    raw_lines = [
+                        " ".join(ln.strip().split())
+                        for ln in d_file.content.splitlines()
+                        if ln.strip() and not ln.strip().startswith("#")
+                    ]
+                    if raw_lines:
+                        scored_lines: list[tuple[int, int, str]] = []
+                        for idx, ln in enumerate(raw_lines):
+                            m_t, _miss_t = _term_coverage(ln, q_terms)
+                            scored_lines.append((len(m_t), -idx, ln))
+                        scored_lines.sort(reverse=True)
+                        # Keep matching lines; if none matched lexically, take the leading lines.
+                        matched_only = [sl for sl in scored_lines if sl[0] > 0]
+                        chosen = (matched_only or scored_lines)[:6]
+                        # Restore document order among chosen lines.
+                        chosen.sort(key=lambda sl: -sl[1])
+                        added_any = False
+                        for _mcount, _neg_idx, ln in chosen:
+                            ln_txt = ln[:260].rstrip() + "..." if len(ln) > 260 else ln
+                            bullet = f"- [{hit.target}] {ln_txt}"
+                            if used + len(bullet) + 1 > budget:
+                                break
+                            lines.append(bullet)
+                            used += len(bullet) + 1
+                            added_any = True
+                        if added_any:
+                            continue
+            snippet = hit.snippet.strip()
+            if scan_enabled and hit.layer == "episodic" and snippet:
+                match = self.scanner.scan(snippet, scope="context")
+                if match is not None:
+                    snippet = f"[REDACTED POTENTIAL PROMPT INJECTION: {match.pattern_id}]"
+            compact = " ".join(snippet.split())
+            if len(compact) > ep_bullet_cap:
+                compact = compact[: ep_bullet_cap - 3].rstrip() + "..."
+            missing = hit.metadata.get("missing_terms") or []
+            miss_note = (
+                f" (missing: {', '.join(str(t) for t in missing[:4])})" if missing else ""
+            )
+            if hit.layer == "derived":
+                tag = hit.target
+            elif hit.layer == "recipe":
+                tag = f"recipe:{hit.target}"
+            else:
+                tag = str(hit.metadata.get("created_at") or "")[:10] or "episode"
+            bullet = f"- [{tag}] {compact}{miss_note}"
+            if used + len(bullet) + 1 > budget:
+                if len(lines) == 1:
+                    avail = max(40, budget - used - 4)
+                    lines.append(bullet[:avail].rstrip() + "...")
+                break
+            lines.append(bullet)
+            used += len(bullet) + 1
+
+        return build_memory_context_block("\n".join(lines))
 
     # --- Procedural recipes ---
 
@@ -1557,6 +1671,30 @@ class AsyncDreamMem:
             scope,
             layer=layer,
             limit=limit,
+            after=after,
+            before=before,
+            context_window=context_window,
+        )
+
+    async def recall(
+        self,
+        query: str,
+        scope: Scope,
+        *,
+        limit: int = 8,
+        max_chars: int = 3000,
+        layer: SearchLayer | str = "all",
+        after: str | datetime | None = None,
+        before: str | datetime | None = None,
+        context_window: int = 0,
+    ) -> str:
+        return await asyncio.to_thread(
+            self._sync.recall,
+            query,
+            scope,
+            limit=limit,
+            max_chars=max_chars,
+            layer=layer,
             after=after,
             before=before,
             context_window=context_window,

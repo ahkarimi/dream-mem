@@ -55,7 +55,9 @@ def get_tool_schemas(
                 "name": "search_memory",
                 "description": (
                     "Full-text search across scoped derived memory files, active recipes, "
-                    "and episodic session history (zero LLM calls)."
+                    "and episodic session history (zero LLM calls). For 'how many' counting "
+                    "questions across sessions, pass limit=10 with concrete item/synonym "
+                    "keywords."
                 ),
                 "parameters": {
                     "type": "object",
@@ -329,23 +331,29 @@ class ToolDispatcher:
                     entry: dict[str, Any] = {
                         "layer": h.layer,
                         "target": h.target,
-                        "title": h.title,
                         "snippet": snippet,
-                        "score": round(h.score, 4),
                     }
+                    if h.title and h.title not in {
+                        "episode",
+                        "user message",
+                        "assistant message",
+                        "tool message",
+                        "system message",
+                        h.target,
+                    }:
+                        entry["title"] = h.title
                     for meta_key in (
                         "created_at",
                         "updated_at",
                         "episode_id",
-                        "session_id",
                         "matched_seq",
                         "match_mode",
-                        "matched_terms",
-                        "missing_terms",
-                        "cosine",
                     ):
                         if meta_key in h.metadata and h.metadata[meta_key] is not None:
                             entry[meta_key] = h.metadata[meta_key]
+                    missing = h.metadata.get("missing_terms")
+                    if missing:
+                        entry["missing_terms"] = missing
                     if threat_redacted:
                         entry["threat_redacted"] = True
                     hits_out.append(entry)

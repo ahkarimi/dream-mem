@@ -412,8 +412,51 @@ class DreamEngine:
                             touched_scopes.add((org_id, user_id))
                             if len(saved.content) > max_file:
                                 new_oversized.append(saved.path)
+                        except PatchError as exc:
+                            if (
+                                exc.failure_class in {"no_match", "ambiguous"}
+                                and new_text.strip()
+                                and not dry_run
+                            ):
+                                existing_p = self._backend.get_file(norm_path)
+                                if existing_p is not None and existing_p.status == "active":
+                                    merged = _merge_append_content(
+                                        existing_p.content,
+                                        f"- [Updated] {new_text.strip()}",
+                                    )
+                                    if merged != existing_p.content:
+                                        try:
+                                            saved = self._vfs.write(
+                                                norm_path,
+                                                merged,
+                                                scope,
+                                                summary=summary_opt or existing_p.summary,
+                                                title=existing_p.title,
+                                                kind=existing_p.kind,
+                                                actor="dreamer",
+                                                reason=f"{reason} (patch fallback append)",
+                                            )
+                                            self._notify_file_written(saved)
+                                            report.conflicts_resolved += 1
+                                            report.facts_upserted += 1
+                                            touched_scopes.add((org_id, user_id))
+                                            if len(saved.content) > max_file:
+                                                new_oversized.append(saved.path)
+                                            continue
+                                        except (
+                                            ThreatBlockedError,
+                                            ScopeViolationError,
+                                            InvalidPathError,
+                                        ) as fb_exc:
+                                            report.warnings.append(
+                                                f"Stage 1 patch fallback failed on {norm_path!r}: "
+                                                f"{fb_exc}"
+                                            )
+                                            continue
+                            report.warnings.append(
+                                f"Stage 1 patch failed on {norm_path!r}: {exc}"
+                            )
                         except (
-                            PatchError,
                             FileNotFoundError,
                             ThreatBlockedError,
                             ScopeViolationError,

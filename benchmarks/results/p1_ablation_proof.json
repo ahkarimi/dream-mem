@@ -1,0 +1,466 @@
+{
+  "suite": "p1_ablation_proof",
+  "agent_model": "DeepSeek-V4.1-Flash",
+  "judge_model": "Qwen4-35B-A3B",
+  "embed_model": "microsoft/harrier-oss-v1-27b",
+  "rate_limit_hits": 0,
+  "total_api_requests": 1645,
+  "judge_fallbacks": 0,
+  "longmemeval_slice_40": {
+    "abilities": [
+      "multi-session",
+      "knowledge-update"
+    ],
+    "n": 40,
+    "baseline_v03_and_mem0": {
+      "dream_mem_fts": {
+        "passed": 29,
+        "total": 40,
+        "accuracy_pct": 72.5,
+        "mean_prompt_tokens": 5236.2,
+        "mean_completion_tokens": 211.0,
+        "mean_total_tokens": 5447.2,
+        "tokens_per_passed": 7513.4,
+        "mean_rounds": 2.17,
+        "distinct_system_hashes": 1,
+        "search_latency": {
+          "p50_ms": 4.6,
+          "p95_ms": 6.26,
+          "mean_ms": 4.72
+        },
+        "categories": {
+          "knowledge-update": {
+            "passed": 18,
+            "total": 20,
+            "accuracy_pct": 90.0
+          },
+          "multi-session": {
+            "passed": 11,
+            "total": 20,
+            "accuracy_pct": 55.0
+          }
+        }
+      },
+      "dream_mem_hybrid": {
+        "passed": 35,
+        "total": 40,
+        "accuracy_pct": 87.5,
+        "mean_prompt_tokens": 6776.9,
+        "mean_completion_tokens": 222.2,
+        "mean_total_tokens": 6999.2,
+        "tokens_per_passed": 7999.1,
+        "mean_rounds": 2.17,
+        "distinct_system_hashes": 1,
+        "search_latency": {
+          "p50_ms": 2400.86,
+          "p95_ms": 3007.53,
+          "mean_ms": 2127.18
+        },
+        "categories": {
+          "knowledge-update": {
+            "passed": 19,
+            "total": 20,
+            "accuracy_pct": 95.0
+          },
+          "multi-session": {
+            "passed": 16,
+            "total": 20,
+            "accuracy_pct": 80.0
+          }
+        }
+      },
+      "mem0_oss": {
+        "passed": 33,
+        "total": 40,
+        "accuracy_pct": 82.5,
+        "mean_prompt_tokens": 551.3,
+        "mean_completion_tokens": 89.3,
+        "mean_total_tokens": 640.6,
+        "tokens_per_passed": 776.5,
+        "mean_rounds": 1.0,
+        "distinct_system_hashes": 1,
+        "search_latency": {
+          "p50_ms": 5.03,
+          "p95_ms": 6.93,
+          "mean_ms": 5.16
+        },
+        "categories": {
+          "knowledge-update": {
+            "passed": 20,
+            "total": 20,
+            "accuracy_pct": 100.0
+          },
+          "multi-session": {
+            "passed": 13,
+            "total": 20,
+            "accuracy_pct": 65.0
+          }
+        }
+      }
+    },
+    "p1_after": {
+      "dream_mem_fts_p1": {
+        "passed": 35,
+        "total": 40,
+        "accuracy_pct": 87.5,
+        "mean_prompt_tokens": 6197.2,
+        "mean_completion_tokens": 281.1,
+        "mean_total_tokens": 6478.2,
+        "tokens_per_passed": 7403.7,
+        "mean_rounds": 2.58,
+        "distinct_system_hashes": 1,
+        "search_latency": {
+          "p50_ms": 2.6,
+          "p95_ms": 4.01,
+          "mean_ms": 2.61
+        },
+        "categories": {
+          "knowledge-update": {
+            "passed": 20,
+            "total": 20,
+            "accuracy_pct": 100.0
+          },
+          "multi-session": {
+            "passed": 15,
+            "total": 20,
+            "accuracy_pct": 75.0
+          }
+        }
+      },
+      "dream_mem_hybrid_p1": {
+        "passed": 32,
+        "total": 40,
+        "accuracy_pct": 80.0,
+        "mean_prompt_tokens": 6731.8,
+        "mean_completion_tokens": 269.7,
+        "mean_total_tokens": 7001.6,
+        "tokens_per_passed": 8751.9,
+        "mean_rounds": 2.42,
+        "distinct_system_hashes": 1,
+        "search_latency": {
+          "p50_ms": 2565.47,
+          "p95_ms": 3004.6,
+          "mean_ms": 2289.63
+        },
+        "categories": {
+          "knowledge-update": {
+            "passed": 19,
+            "total": 20,
+            "accuracy_pct": 95.0
+          },
+          "multi-session": {
+            "passed": 13,
+            "total": 20,
+            "accuracy_pct": 65.0
+          }
+        }
+      },
+      "dream_mem_recall_p1": {
+        "passed": 28,
+        "total": 40,
+        "accuracy_pct": 70.0,
+        "mean_prompt_tokens": 798.1,
+        "mean_completion_tokens": 86.2,
+        "mean_total_tokens": 884.3,
+        "tokens_per_passed": 1263.3,
+        "mean_rounds": 1.0,
+        "distinct_system_hashes": 1,
+        "search_latency": {
+          "p50_ms": 3.25,
+          "p95_ms": 4.91,
+          "mean_ms": 3.44
+        },
+        "categories": {
+          "knowledge-update": {
+            "passed": 18,
+            "total": 20,
+            "accuracy_pct": 90.0
+          },
+          "multi-session": {
+            "passed": 10,
+            "total": 20,
+            "accuracy_pct": 50.0
+          }
+        }
+      }
+    },
+    "disk_mb_fts": 38.47,
+    "disk_mb_hybrid_blob": 69.26,
+    "ingest_ptok_fts": 228606,
+    "ingest_ptok_hybrid": 228732
+  },
+  "locomo_slice_60": {
+    "conversations": [
+      "conv-26",
+      "conv-41",
+      "conv-49"
+    ],
+    "n": 60,
+    "baseline_v03_and_mem0": {
+      "dream_mem_fts": {
+        "passed": 44,
+        "total": 60,
+        "accuracy_pct": 73.3,
+        "mean_prompt_tokens": 8210.0,
+        "mean_completion_tokens": 269.1,
+        "mean_total_tokens": 8479.1,
+        "tokens_per_passed": 11562.4,
+        "mean_rounds": 2.68,
+        "distinct_system_hashes": 1,
+        "search_latency": {
+          "p50_ms": 4.39,
+          "p95_ms": 10.66,
+          "mean_ms": 6.43
+        },
+        "categories": {
+          "adversarial": {
+            "passed": 4,
+            "total": 12,
+            "accuracy_pct": 33.3
+          },
+          "multi_hop": {
+            "passed": 10,
+            "total": 12,
+            "accuracy_pct": 83.3
+          },
+          "open_domain": {
+            "passed": 8,
+            "total": 12,
+            "accuracy_pct": 66.7
+          },
+          "single_hop": {
+            "passed": 11,
+            "total": 12,
+            "accuracy_pct": 91.7
+          },
+          "temporal": {
+            "passed": 11,
+            "total": 12,
+            "accuracy_pct": 91.7
+          }
+        }
+      },
+      "dream_mem_hybrid": {
+        "passed": 47,
+        "total": 60,
+        "accuracy_pct": 78.3,
+        "mean_prompt_tokens": 8891.1,
+        "mean_completion_tokens": 292.8,
+        "mean_total_tokens": 9183.9,
+        "tokens_per_passed": 11724.1,
+        "mean_rounds": 2.82,
+        "distinct_system_hashes": 1,
+        "search_latency": {
+          "p50_ms": 3364.17,
+          "p95_ms": 3920.17,
+          "mean_ms": 3297.17
+        },
+        "categories": {
+          "adversarial": {
+            "passed": 4,
+            "total": 12,
+            "accuracy_pct": 33.3
+          },
+          "multi_hop": {
+            "passed": 11,
+            "total": 12,
+            "accuracy_pct": 91.7
+          },
+          "open_domain": {
+            "passed": 9,
+            "total": 12,
+            "accuracy_pct": 75.0
+          },
+          "single_hop": {
+            "passed": 12,
+            "total": 12,
+            "accuracy_pct": 100.0
+          },
+          "temporal": {
+            "passed": 11,
+            "total": 12,
+            "accuracy_pct": 91.7
+          }
+        }
+      },
+      "mem0_oss": {
+        "passed": 45,
+        "total": 60,
+        "accuracy_pct": 75.0,
+        "mean_prompt_tokens": 482.8,
+        "mean_completion_tokens": 62.3,
+        "mean_total_tokens": 545.1,
+        "tokens_per_passed": 726.8,
+        "mean_rounds": 1.0,
+        "distinct_system_hashes": 1,
+        "search_latency": {
+          "p50_ms": 11.2,
+          "p95_ms": 15.48,
+          "mean_ms": 11.68
+        },
+        "categories": {
+          "adversarial": {
+            "passed": 9,
+            "total": 12,
+            "accuracy_pct": 75.0
+          },
+          "multi_hop": {
+            "passed": 8,
+            "total": 12,
+            "accuracy_pct": 66.7
+          },
+          "open_domain": {
+            "passed": 8,
+            "total": 12,
+            "accuracy_pct": 66.7
+          },
+          "single_hop": {
+            "passed": 11,
+            "total": 12,
+            "accuracy_pct": 91.7
+          },
+          "temporal": {
+            "passed": 9,
+            "total": 12,
+            "accuracy_pct": 75.0
+          }
+        }
+      }
+    },
+    "p1_after": {
+      "dream_mem_fts_p1": {
+        "passed": 49,
+        "total": 60,
+        "accuracy_pct": 81.7,
+        "mean_prompt_tokens": 8948.0,
+        "mean_completion_tokens": 299.4,
+        "mean_total_tokens": 9247.4,
+        "tokens_per_passed": 11323.3,
+        "mean_rounds": 2.68,
+        "distinct_system_hashes": 1,
+        "search_latency": {
+          "p50_ms": 5.59,
+          "p95_ms": 9.16,
+          "mean_ms": 5.95
+        },
+        "categories": {
+          "adversarial": {
+            "passed": 7,
+            "total": 12,
+            "accuracy_pct": 58.3
+          },
+          "multi_hop": {
+            "passed": 12,
+            "total": 12,
+            "accuracy_pct": 100.0
+          },
+          "open_domain": {
+            "passed": 8,
+            "total": 12,
+            "accuracy_pct": 66.7
+          },
+          "single_hop": {
+            "passed": 11,
+            "total": 12,
+            "accuracy_pct": 91.7
+          },
+          "temporal": {
+            "passed": 11,
+            "total": 12,
+            "accuracy_pct": 91.7
+          }
+        }
+      },
+      "dream_mem_hybrid_p1": {
+        "passed": 49,
+        "total": 60,
+        "accuracy_pct": 81.7,
+        "mean_prompt_tokens": 9105.2,
+        "mean_completion_tokens": 288.7,
+        "mean_total_tokens": 9393.9,
+        "tokens_per_passed": 11502.7,
+        "mean_rounds": 2.73,
+        "distinct_system_hashes": 1,
+        "search_latency": {
+          "p50_ms": 2830.68,
+          "p95_ms": 3007.21,
+          "mean_ms": 2691.88
+        },
+        "categories": {
+          "adversarial": {
+            "passed": 7,
+            "total": 12,
+            "accuracy_pct": 58.3
+          },
+          "multi_hop": {
+            "passed": 12,
+            "total": 12,
+            "accuracy_pct": 100.0
+          },
+          "open_domain": {
+            "passed": 8,
+            "total": 12,
+            "accuracy_pct": 66.7
+          },
+          "single_hop": {
+            "passed": 11,
+            "total": 12,
+            "accuracy_pct": 91.7
+          },
+          "temporal": {
+            "passed": 11,
+            "total": 12,
+            "accuracy_pct": 91.7
+          }
+        }
+      },
+      "dream_mem_recall_p1": {
+        "passed": 41,
+        "total": 60,
+        "accuracy_pct": 68.3,
+        "mean_prompt_tokens": 903.6,
+        "mean_completion_tokens": 63.1,
+        "mean_total_tokens": 966.8,
+        "tokens_per_passed": 1414.8,
+        "mean_rounds": 1.0,
+        "distinct_system_hashes": 1,
+        "search_latency": {
+          "p50_ms": 6.89,
+          "p95_ms": 11.38,
+          "mean_ms": 8.74
+        },
+        "categories": {
+          "adversarial": {
+            "passed": 10,
+            "total": 12,
+            "accuracy_pct": 83.3
+          },
+          "multi_hop": {
+            "passed": 5,
+            "total": 12,
+            "accuracy_pct": 41.7
+          },
+          "open_domain": {
+            "passed": 8,
+            "total": 12,
+            "accuracy_pct": 66.7
+          },
+          "single_hop": {
+            "passed": 8,
+            "total": 12,
+            "accuracy_pct": 66.7
+          },
+          "temporal": {
+            "passed": 10,
+            "total": 12,
+            "accuracy_pct": 83.3
+          }
+        }
+      }
+    },
+    "disk_mb_fts": 13.77,
+    "disk_mb_hybrid_blob": 30.43,
+    "ingest_ptok_fts": 164275,
+    "ingest_ptok_hybrid": 156514
+  }
+}

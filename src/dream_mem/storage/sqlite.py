@@ -850,16 +850,39 @@ class SQLiteBackend:
         ]
         if not selected:
             selected = list(rows)
-        lines: list[str] = []
-        seqs: list[int] = []
+        entries: list[tuple[int, str]] = []
+        matched_idx = -1
         for r in selected:
             body = (r["content"] or r["tool_name"] or "").strip()
             if not body:
                 continue
-            seqs.append(int(r["seq"]))
-            lines.append(f"[{r['role']}] {body}")
-        if not lines:
+            seq_val = int(r["seq"])
+            if seq_val == matched_seq:
+                matched_idx = len(entries)
+            entries.append((seq_val, f"[{r['role']}] {body}"))
+        if not entries:
             return "", [matched_seq]
+
+        # Preserve matched_seq intact first so verbose preceding neighbors never clip it away.
+        if matched_idx >= 0:
+            m_seq, m_raw = entries[matched_idx]
+            m_line = _truncate(m_raw, max_snippet_chars)
+            remaining = max_snippet_chars - len(m_line) - 1
+            neighbors = [i for i in range(len(entries)) if i != matched_idx]
+            if remaining > 80 and neighbors:
+                per_neighbor = max(80, remaining // len(neighbors))
+                rendered: list[str] = []
+                seqs: list[int] = []
+                for idx, (seq_val, raw_line) in enumerate(entries):
+                    seqs.append(seq_val)
+                    rendered.append(
+                        m_line if idx == matched_idx else _truncate(raw_line, per_neighbor)
+                    )
+                return _truncate("\n".join(rendered), max_snippet_chars), seqs
+            return m_line, [m_seq]
+
+        seqs = [seq_val for seq_val, _ in entries]
+        lines = [raw_line for _, raw_line in entries]
         return _truncate("\n".join(lines), max_snippet_chars), seqs
 
     def search_episodes_fts(
@@ -979,6 +1002,20 @@ class SQLiteBackend:
                         best_by_lineage[lineage_key] = (score, mode_name, row)
                 if len(best_by_lineage) >= limit:
                     break
+
+            if len(best_by_lineage) > 1:
+                chrono_keys = sorted(
+                    best_by_lineage.keys(),
+                    key=lambda k: str(best_by_lineage[k][2]["created_at"] or ""),
+                )
+                denom = len(chrono_keys) - 1
+                for rank_idx, lk in enumerate(chrono_keys):
+                    sc_val, mode_val, r_val = best_by_lineage[lk]
+                    best_by_lineage[lk] = (
+                        sc_val * (1.0 + 0.06 * (rank_idx / denom)),
+                        mode_val,
+                        r_val,
+                    )
 
             top_entries = sorted(
                 best_by_lineage.items(), key=lambda item: item[1][0], reverse=True

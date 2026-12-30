@@ -140,6 +140,59 @@ class MemorySession:
         """Build OpenAI messages with a byte-stable system prompt and single Turn-1 context."""
         return _build_messages(system_prompt, self.context, user_message, history)
 
+    def recall(
+        self,
+        query: str,
+        *,
+        limit: int = 8,
+        max_chars: int = 3000,
+        layer: SearchLayer | str = "all",
+        after: str | datetime | None = None,
+        before: str | datetime | None = None,
+        context_window: int = 0,
+    ) -> str:
+        """Single-pass compact memory recall block for 1-round low-token answers."""
+        return self._mem.recall(
+            query,
+            self.scope,
+            limit=limit,
+            max_chars=max_chars,
+            layer=layer,
+            after=after,
+            before=before,
+            context_window=context_window,
+        )
+
+    def prepare_recall_messages(
+        self,
+        system_prompt: str,
+        user_message: str,
+        *,
+        history: list[dict[str, Any]] | None = None,
+        limit: int = 8,
+        max_chars: int = 3000,
+        layer: SearchLayer | str = "all",
+        after: str | datetime | None = None,
+        before: str | datetime | None = None,
+        context_window: int = 0,
+    ) -> list[dict[str, Any]]:
+        """Build 1-round messages keeping system_prompt frozen and injecting recall on user turn."""
+        recalled = self.recall(
+            user_message,
+            limit=limit,
+            max_chars=max_chars,
+            layer=layer,
+            after=after,
+            before=before,
+            context_window=context_window,
+        )
+        messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+        for msg in history or []:
+            messages.append(dict(msg))
+        user_content = f"{recalled}\n\n{user_message}" if recalled else user_message
+        messages.append({"role": "user", "content": user_content})
+        return messages
+
     def handle_tool_call(self, name: str, args: dict[str, Any] | str) -> str:
         """Dispatch a tool call under this session's scope and capture it for record_turn()."""
         result = self._mem.handle_tool_call(name, args, self.scope)
@@ -324,6 +377,57 @@ class AsyncMemorySession:
     ) -> list[dict[str, Any]]:
         ctx = await self.get_context()
         return _build_messages(system_prompt, ctx, user_message, history)
+
+    async def recall(
+        self,
+        query: str,
+        *,
+        limit: int = 8,
+        max_chars: int = 3000,
+        layer: SearchLayer | str = "all",
+        after: str | datetime | None = None,
+        before: str | datetime | None = None,
+        context_window: int = 0,
+    ) -> str:
+        return await self._amem.recall(
+            query,
+            self.scope,
+            limit=limit,
+            max_chars=max_chars,
+            layer=layer,
+            after=after,
+            before=before,
+            context_window=context_window,
+        )
+
+    async def prepare_recall_messages(
+        self,
+        system_prompt: str,
+        user_message: str,
+        *,
+        history: list[dict[str, Any]] | None = None,
+        limit: int = 8,
+        max_chars: int = 3000,
+        layer: SearchLayer | str = "all",
+        after: str | datetime | None = None,
+        before: str | datetime | None = None,
+        context_window: int = 0,
+    ) -> list[dict[str, Any]]:
+        recalled = await self.recall(
+            user_message,
+            limit=limit,
+            max_chars=max_chars,
+            layer=layer,
+            after=after,
+            before=before,
+            context_window=context_window,
+        )
+        messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+        for msg in history or []:
+            messages.append(dict(msg))
+        user_content = f"{recalled}\n\n{user_message}" if recalled else user_message
+        messages.append({"role": "user", "content": user_content})
+        return messages
 
     async def handle_tool_call(self, name: str, args: dict[str, Any] | str) -> str:
         result = await self._amem.handle_tool_call(name, args, self.scope)
